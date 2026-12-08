@@ -147,3 +147,15 @@ Wi-Fi(OFDM)는 한 채널을 수십~수백 개의 서브캐리어로 나눠 보�
 - `csi_motion.py`는 Python 3 표준 라이브러리만 쓴다. 따로 설치할 것이 없다.
 - 커널 6.18 지원과 csi_motion은 upstream에 아직 반영되지 않았다. PR용 영어
   브랜치는 각 fork의 `feat/kernel-6.18`, `feat/rpi4-kernel-6.18`이다.
+
+## 라이선스
+
+이 실험에서 직접 작성한 코드는 [Apache License 2.0](LICENSE)을 따른다.
+
+| 대상 | 라이선스 |
+|---|---|
+| 이 저장소 (`setup.sh`, 문서) | Apache-2.0 |
+| `nexmon_csi/utils/csi_motion` (움직임 감지, 웹 대시보드) | Apache-2.0 |
+| `nexmon_csi/utils/rpi-6.18` (빌드·로드 스크립트) | Apache-2.0 |
+| `nexmon/patches/driver/brcmfmac_6.18.y-nexmon` (드라이버) | GPL-2.0 (Linux 커널 brcmfmac에서 파생) |
+| 그 밖의 nexmon, nexmon_csi | 각 원본 저장소의 조건 (nexmon은 GPL-3.0) |

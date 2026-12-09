@@ -9,18 +9,21 @@ Information)가 사람의 움직임에 따라 흔들리는 정도를 보고 움�
 
 ## 구성
 
-이 저장소는 진입점이다. 코드는 두 fork에 있고, 여기서는 submodule로 특정 커밋에
-고정해 묶는다.
+이 실험에서 직접 작성한 코드는 이 저장소에 있다. 펌웨어 패치와 드라이버는
+nexmon 프로젝트를 submodule로 특정 커밋에 고정해 쓴다.
 
-| 경로 | 저장소 | 내용 |
-|---|---|---|
-| `nexmon/` | [XIYO/nexmon](https://github.com/XIYO/nexmon) | 펌웨어 패치 프레임워크, `nexutil`, 커널 6.18용 brcmfmac nexmon 드라이버 (`patches/driver/brcmfmac_6.18.y-nexmon`) |
-| `nexmon_csi/` | [XIYO/nexmon_csi](https://github.com/XIYO/nexmon_csi) | CSI 추출 펌웨어 패치, `makecsiparams`, 로드 스크립트(`utils/rpi-6.18`), 움직임 감지와 웹 대시보드(`utils/csi_motion`) |
-| `setup.sh` | 이 저장소 | 펌웨어 빌드, Pi에서 드라이버와 도구 빌드 및 배치 |
+| 경로 | 내용 |
+|---|---|
+| `csi_motion/` | CSI 수집, 움직임 감지, 웹 대시보드 서버 (Python 표준 라이브러리만 사용) |
+| `scripts/` | Pi에서 드라이버와 펌웨어를 올리고 내리는 스크립트, CSI 수집 시작 |
+| `firmware/` | 펌웨어 빌드용 i386 Docker 환경 |
+| `setup.sh` | 펌웨어 빌드, Pi에서 드라이버와 도구 빌드 및 배치 |
+| `nexmon/` | submodule, [XIYO/nexmon](https://github.com/XIYO/nexmon): 펌웨어 패치 프레임워크, `nexutil`, 커널 6.18용 brcmfmac nexmon 드라이버 (`patches/driver/brcmfmac_6.18.y-nexmon`) |
+| `nexmon_csi/` | submodule, [seemoo-lab/nexmon_csi](https://github.com/seemoo-lab/nexmon_csi) 원본: CSI 추출 펌웨어 패치, `makecsiparams` |
 
-두 fork의 원본은 TU Darmstadt SEEMOO Lab의
-[seemoo-lab/nexmon](https://github.com/seemoo-lab/nexmon)과
-[seemoo-lab/nexmon_csi](https://github.com/seemoo-lab/nexmon_csi)다.
+nexmon과 nexmon_csi는 TU Darmstadt SEEMOO Lab의 프로젝트다. `nexmon/`은 커널
+6.18 드라이버를 추가한 fork이고, 원본은
+[seemoo-lab/nexmon](https://github.com/seemoo-lab/nexmon)이다.
 
 ## 준비물
 
@@ -49,6 +52,8 @@ cd pi-wifi-sensing
 i386 Debian 컨테이너에서 nexmon_csi 펌웨어(bcm43455c0, 7.45.189)를 빌드하고
 `out/brcmfmac43455-sdio.bin`에 둔다. nexmon의 ARM 툴체인이 x86 바이너리라서
 i386 컨테이너를 쓴다. Apple silicon에서는 에뮬레이션으로 돌아가서 몇 분 걸린다.
+빌드는 임시 디렉터리의 사본에서 하고, nexmon의 `statistics.mk`가 빌드 정보를
+nexmon.org로 보내지 않도록 `DISABLE_STATISTICS`를 만든다.
 Pi에서 직접 빌드하려면 i386 에뮬레이션(qemu binfmt)이 필요하므로 다른 호스트에서
 빌드해 옮기는 편이 낫다.
 
@@ -95,7 +100,7 @@ iw dev wlan0 info    # channel 36 (5180 MHz), width: 80 MHz  →  -c 36/80
 
 ```bash
 ssh -t -L 8550:127.0.0.1:8550 pi \
-  'sudo pi-wifi-sensing/nexmon_csi/utils/csi_motion/csi_motion.py --iface wlan0'
+  'sudo pi-wifi-sensing/csi_motion/csi_motion.py --iface wlan0'
 ```
 
 브라우저에서 http://localhost:8550 을 연다. 처음 10초는 기준선을 잡는 시간이니
@@ -113,8 +118,8 @@ ssh -t -L 8550:127.0.0.1:8550 pi \
 - 진폭 편차 히트맵: 프레임별 진폭 변화
 - 움직임 이벤트와 수신 스트림 표
 
-옵션과 분석 방식은
-[nexmon_csi/utils/csi_motion/README.md](https://github.com/XIYO/nexmon_csi/blob/master/utils/csi_motion/README.md)에 있다.
+옵션과 분석 방식은 [csi_motion/README.md](csi_motion/README.md)에 있다. Pi
+스크립트의 세부 동작은 [scripts/README.md](scripts/README.md)에 있다.
 
 ### 원래대로 돌리기
 
@@ -145,8 +150,8 @@ Wi-Fi(OFDM)는 한 채널을 수십~수백 개의 서브캐리어로 나눠 보�
 - CSI 수집 중에는 `wlan0`이 공유기에 연결되어 있지 않다. 유선으로 접속해서 쓴다.
 - 모든 변경은 휘발성이다. 재부팅하면 순정 상태로 돌아온다.
 - `csi_motion.py`는 Python 3 표준 라이브러리만 쓴다. 따로 설치할 것이 없다.
-- 커널 6.18 지원과 csi_motion은 upstream에 아직 반영되지 않았다. PR용 영어
-  브랜치는 각 fork의 `feat/kernel-6.18`, `feat/rpi4-kernel-6.18`이다.
+- 커널 6.18 드라이버는 upstream에 아직 반영되지 않았다. PR용 영어 브랜치는
+  [XIYO/nexmon](https://github.com/XIYO/nexmon)의 `feat/kernel-6.18`이다.
 
 ## 라이선스
 
@@ -154,8 +159,6 @@ Wi-Fi(OFDM)는 한 채널을 수십~수백 개의 서브캐리어로 나눠 보�
 
 | 대상 | 라이선스 |
 |---|---|
-| 이 저장소 (`setup.sh`, 문서) | Apache-2.0 |
-| `nexmon_csi/utils/csi_motion` (움직임 감지, 웹 대시보드) | Apache-2.0 |
-| `nexmon_csi/utils/rpi-6.18` (빌드·로드 스크립트) | Apache-2.0 |
+| 이 저장소 (`csi_motion/`, `scripts/`, `firmware/`, `setup.sh`, 문서) | Apache-2.0 |
 | `nexmon/patches/driver/brcmfmac_6.18.y-nexmon` (드라이버) | GPL-2.0 (Linux 커널 brcmfmac에서 파생) |
-| 그 밖의 nexmon, nexmon_csi | 각 원본 저장소의 조건 (nexmon은 GPL-3.0) |
+| 그 밖의 `nexmon/`, `nexmon_csi/` | 각 원본 저장소의 조건 (nexmon은 GPL-3.0) |

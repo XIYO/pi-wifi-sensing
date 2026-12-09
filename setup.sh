@@ -19,7 +19,7 @@ die() { echo "setup: $*" >&2; exit 1; }
 
 check_submodules() {
   [ -f "$NX/patches/driver/brcmfmac_6.18.y-nexmon/core.c" ] &&
-  [ -f "$CSI/utils/csi_motion/csi_motion.py" ] ||
+  [ -f "$CSI/Makefile.rpi" ] ||
     die "submodules missing: git submodule update --init"
 }
 
@@ -32,10 +32,11 @@ cmd_firmware() {
   # the path nexmon expects
   rsync -a --exclude .git "$NX/" "$work/"
   rsync -a --exclude .git "$CSI/" "$work/patches/bcm43455c0/7_45_189/nexmon_csi/"
-  docker build --platform linux/386 -t nexmon-build-i386 "$CSI/utils/rpi-6.18"
+  docker build --platform linux/386 -t nexmon-build-i386 "$ROOT/firmware"
   docker run --rm --platform linux/386 -v "$work:/work/nexmon" \
+    -v "$ROOT/firmware:/tools:ro" \
     -e GIT_VERSION="$(git -C "$CSI" rev-parse --short HEAD)" nexmon-build-i386 \
-    bash /work/nexmon/patches/bcm43455c0/7_45_189/nexmon_csi/utils/rpi-6.18/build-fw.sh
+    bash /tools/build-fw.sh
   mkdir -p "$OUT"
   cp "$work/patches/bcm43455c0/7_45_189/nexmon_csi/$FW" "$OUT/$FW"
   echo "firmware: $OUT/$FW"
@@ -60,7 +61,7 @@ cmd_pi() {
   cp "$NX/utilities/nexutil/nexutil" "$T/bin/"
   make -C "$CSI/utils/makecsiparams"
   cp "$CSI/utils/makecsiparams/makecsiparams" "$T/bin/"
-  cp "$CSI"/utils/rpi-6.18/{load,restore,csi-start}.sh "$T/"
+  cp "$ROOT"/scripts/{load,restore,csi-start}.sh "$T/"
   # the driver asks for the board-specific name first
   cp "$OUT/$FW" "$T/fw-csi/brcm/$FW"
   cp "$OUT/$FW" "$T/fw-csi/brcm/brcmfmac43455-sdio.raspberrypi,4-model-b.bin"

@@ -7,7 +7,6 @@
   import { fitTicks, niceTicks } from "../lib/ticks";
   import type { TipContent } from "../lib/types";
   import ChartCard from "./ChartCard.svelte";
-  import CountryCard from "./CountryCard.svelte";
   import Heatmap from "./Heatmap.svelte";
   import LegendKey from "./LegendKey.svelte";
   import LineChart from "./LineChart.svelte";
@@ -335,5 +334,3 @@
       </TableWrap>
   </ChartCard>
 </div>
-
-<CountryCard />

@@ -122,6 +122,19 @@ class ParseTest(unittest.TestCase):
             "1.1.1.1 via 192.0.2.1 dev eth0 src 192.0.2.10 uid 1000 \\    cache "), "eth0")
         self.assertIsNone(csi.parse_route_dev("RTNETLINK answers: Network is unreachable"))
 
+    def test_tailscale_ip(self):
+        self.assertEqual(csi.parse_tailscale_ip("198.51.100.7\n"), "198.51.100.7")
+        self.assertEqual(csi.parse_tailscale_ip("fd7a:115c::1\n198.51.100.7\n"), "198.51.100.7")
+        self.assertIsNone(csi.parse_tailscale_ip(""))
+
+    def test_dashboard_bind(self):
+        self.assertEqual(csi.dashboard_bind(None), "127.0.0.1")
+        self.assertEqual(csi.dashboard_bind("192.0.2.7"), "127.0.0.1,192.0.2.7")
+        self.assertEqual(csi.dashboard_bind("127.0.0.1"), "127.0.0.1")
+        self.assertEqual(csi.dashboard_bind("0.0.0.0"), "0.0.0.0")
+        with self.assertRaises(csi.Fail):
+            csi.dashboard_bind("pi.local")
+
 
 if __name__ == "__main__":
     unittest.main()

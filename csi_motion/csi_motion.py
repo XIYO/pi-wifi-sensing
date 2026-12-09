@@ -18,6 +18,8 @@ import argparse
 import array
 import bisect
 import collections
+import errno
+import ipaddress
 import json
 import math
 import os
@@ -91,6 +93,24 @@ def drop_privileges(db):
         os.setgroups([])
     os.setgid(gid)
     os.setuid(uid)
+
+
+def parse_bind(text):
+    """The --bind addresses: IPv4, comma separated, in order, without repeats."""
+    addrs = []
+    for part in text.split(","):
+        part = part.strip()
+        if not part:
+            continue
+        try:
+            addr = str(ipaddress.IPv4Address(part))
+        except ValueError:
+            raise ValueError("--bind takes IPv4 addresses, comma separated, not %r" % part)
+        if addr not in addrs:
+            addrs.append(addr)
+    if not addrs:
+        raise ValueError("--bind needs an address")
+    return addrs
 
 
 def fail(msg):
@@ -1107,7 +1127,8 @@ def build_parser():
                     help="replay speed for pcap files, 0 = as fast as possible (default 1)")
     ap.add_argument("--http", type=int, default=8550, help="dashboard port, 0 = off (default 8550)")
     ap.add_argument("--bind", default="127.0.0.1",
-                    help="dashboard address (default 127.0.0.1, use an SSH tunnel)")
+                    help="dashboard addresses, IPv4, comma separated (default 127.0.0.1, "
+                         "use an SSH tunnel); the dashboard has no password")
     ap.add_argument("--web", default=WEB_DEFAULT,
                     help="directory of the built dashboard (default: out/web of the "
                          "repository, see ../run.sh build web)")
@@ -1147,6 +1168,10 @@ def build_parser():
 
 def main():
     args = build_parser().parse_args()
+    try:
+        binds = parse_bind(args.bind)
+    except ValueError as e:
+        fail(str(e))
     args.source_label = ("live " + args.iface) if args.iface else \
         ("stdin" if args.pcap == "-" else os.path.basename(args.pcap))
 
@@ -1184,17 +1209,19 @@ def main():
             d = proc.det
             live = dict(d.event, stream=proc.selected.label) if d and d.event else None
             return query_history(args.db, params, args.threshold, live)
-    httpd = None
+    servers = []
     if args.http:
-        try:
-            httpd = ThreadingHTTPServer((args.bind, args.http),
-                                        make_handler(hub, stop, args.web, history))
-        except OSError as e:
-            fail("cannot listen on %s:%d: %s (--http picks another port)"
-                 % (args.bind, args.http, e.strerror))
-        httpd.daemon_threads = True
-        threading.Thread(target=httpd.serve_forever, daemon=True).start()
-        print("dashboard: http://%s:%d/" % (args.bind, args.http), file=sys.stderr)
+        handler = make_handler(hub, stop, args.web, history)
+        for addr in binds:
+            try:
+                httpd = ThreadingHTTPServer((addr, args.http), handler)
+            except OSError as e:
+                hint = " (--http picks another port)" if e.errno == errno.EADDRINUSE else ""
+                fail("cannot listen on %s:%d: %s%s" % (addr, args.http, e.strerror, hint))
+            httpd.daemon_threads = True
+            threading.Thread(target=httpd.serve_forever, daemon=True).start()
+            servers.append(httpd)
+            print("dashboard: http://%s:%d/" % (addr, args.http), file=sys.stderr)
 
     frames = live_frames(sock, stop) if args.iface else \
         pcap_frames(args.pcap, args.speed, stop)
@@ -1220,7 +1247,7 @@ def main():
             print("no usable CSI: chip %s sends a format this tool does not decode"
                   % CHIPS.get(hub.pstats.unsupported_chip, hub.pstats.unsupported_chip),
                   file=sys.stderr)
-        if httpd and args.pcap and args.pcap != "-":
+        if servers and args.pcap and args.pcap != "-":
             print("end of capture, dashboard stays up (Ctrl-C to quit)", file=sys.stderr)
             while True:
                 time.sleep(3600)
@@ -1233,7 +1260,7 @@ def main():
         if store:
             proc.finish_event()
             store.close()
-        if httpd:
+        for httpd in servers:
             httpd.shutdown()
 
 

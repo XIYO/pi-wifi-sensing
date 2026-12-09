@@ -32,12 +32,15 @@ sudo ./csi_motion.py --iface wlan0 --text --http 0  # status lines only
 sudo로 실행해도 패킷 소켓을 연 뒤 sudo를 실행한 사용자로 권한을 내리므로, 기록 파일은
 그 사용자의 것이다. 자세한 내용은 [기록 저장](#기록-저장)에 있다.
 
-대시보드는 `127.0.0.1`에서만 수신한다. 다른 컴퓨터에서 보려면 SSH 터널을 통해
+대시보드는 기본으로 `127.0.0.1`에서만 수신한다. 다른 컴퓨터에서 보려면 SSH 터널을 통해
 도구를 실행하고 http://localhost:8550/ 을 연다 (`run.sh`가 하는 일이다). 직접 하려면:
 
 ```bash
 ssh -t -L 8550:127.0.0.1:8550 pi 'sudo pi-wifi-sensing/csi_motion/csi_motion.py --iface wlan0'
 ```
+
+`--bind`에 IPv4 주소를 쉼표로 여러 개 주면 그 주소들에서 모두 연다. 예를 들어
+`--bind 127.0.0.1,<Pi의 Tailscale 주소>`. 대시보드에는 비밀번호가 없으니 사설망 주소에만 연다.
 
 오프라인이나 다른 컴퓨터에서:
 
@@ -221,7 +224,7 @@ python3 -m unittest discover -s .      # 파서, 감지기, 기록 저장, 정�
 | `--csi-port` | 5500 | CSI UDP 포트 |
 | `--speed` | 1 | pcap 재생 속도, 0 = 최대한 빠르게 |
 | `--http` | 8550 | 대시보드 포트, 0 = 끔 |
-| `--bind` | 127.0.0.1 | 대시보드 주소 |
+| `--bind` | 127.0.0.1 | 대시보드 주소, IPv4, 쉼표로 여러 개 |
 | `--web` | `../out/web` | 빌드한 대시보드 디렉터리 |
 | `--text` | off | 초당 한 줄씩 상태 출력 |
 | `--class` | auto | 스트림 클래스, 예: `'20 MHz @ ch36'` |

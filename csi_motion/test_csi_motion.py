@@ -206,5 +206,14 @@ class HistoryTest(unittest.TestCase):
         self.assertGreaterEqual(first - T0, 3600 - 60)
 
 
+class BindTest(unittest.TestCase):
+    def test_parse_bind(self):
+        self.assertEqual(cm.parse_bind("127.0.0.1"), ["127.0.0.1"])
+        self.assertEqual(cm.parse_bind("127.0.0.1, 192.0.2.7,127.0.0.1"), ["127.0.0.1", "192.0.2.7"])
+        for bad in ("", " , ", "pi.local", "::1"):
+            with self.assertRaises(ValueError):
+                cm.parse_bind(bad)
+
+
 if __name__ == "__main__":
     unittest.main()

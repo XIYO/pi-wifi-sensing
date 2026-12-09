@@ -2,6 +2,7 @@
 """Turn CSI capture on and off on a Raspberry Pi 4 (BCM43455c0).
 
     sudo devices/rpi4/csi.py run        # on, the dashboard until Ctrl-C, then off
+    sudo devices/rpi4/csi.py run --listen tailscale   # the dashboard on Tailscale too
     sudo devices/rpi4/csi.py on         # channel and BSSID of the current Wi-Fi connection
     sudo devices/rpi4/csi.py on -c 149/80 -m <BSSID>
     sudo devices/rpi4/csi.py status
@@ -13,8 +14,10 @@ on   copies the nexmon_csi firmware to /run, points firmware_class.path at it
      Anything that fails or interrupts it puts the stock firmware back.
 off  reloads brcmfmac with the stock firmware and gives wlan0 back to
      NetworkManager. Does nothing when CSI is not on.
-run  on, then csi_motion with the dashboard on port 8550 until it ends (Ctrl-C,
-     the ssh connection drops), then off in any case.
+run  on, then csi_motion with the dashboard on 127.0.0.1:8550 until it ends
+     (Ctrl-C, the ssh connection drops), then off in any case. --listen ADDR
+     opens the dashboard on that address too; "tailscale" is this Pi's
+     Tailscale IPv4 address. The dashboard has no password.
 
 Commands reach the firmware through the brcmfmac vendor command of the stock
 driver ("iw dev wlan0 vendor"), so nothing has to be built on the Pi. Nothing
@@ -25,6 +28,7 @@ Python 3 standard library, iw and NetworkManager only.
 import argparse
 import contextlib
 import fcntl
+import ipaddress
 import os
 import re
 import shutil
@@ -529,6 +533,37 @@ def turn_off():
         raise Fail("the CSI firmware is still loaded")
 
 
+def parse_tailscale_ip(text):
+    """The first IPv4 address in the output of `tailscale ip -4`, or None."""
+    for word in text.split():
+        try:
+            return str(ipaddress.IPv4Address(word))
+        except ValueError:
+            pass
+    return None
+
+
+def dashboard_bind(listen):
+    """csi_motion's --bind: 127.0.0.1 for the SSH tunnel, plus the --listen address."""
+    if not listen:
+        return "127.0.0.1"
+    if listen == "tailscale":
+        ts = shutil.which("tailscale")
+        if not ts:
+            raise Fail("--listen tailscale: tailscale is not installed on this Pi")
+        addr = parse_tailscale_ip(run([ts, "ip", "-4"], check=False))
+        if not addr:
+            raise Fail("--listen tailscale: this Pi has no Tailscale address (sudo tailscale up)")
+    else:
+        try:
+            addr = str(ipaddress.IPv4Address(listen))
+        except ValueError:
+            raise Fail(f"--listen takes an IPv4 address or 'tailscale', not {listen!r}") from None
+    if addr in ("127.0.0.1", "0.0.0.0"):   # 0.0.0.0 already covers 127.0.0.1
+        return addr
+    return f"127.0.0.1,{addr}"
+
+
 def free_dashboard_port():
     """Stop a csi_motion left over from a session whose connection died."""
     out = run(["ss", "-Hltnp", f"sport = :{DASHBOARD_PORT}"], check=False)
@@ -560,6 +595,7 @@ def cmd_off(a):
 
 def cmd_run(a):
     need_root()
+    bind = dashboard_bind(a.listen)
     with locked():
         free_dashboard_port()
         turn_on(a)
@@ -567,7 +603,7 @@ def cmd_run(a):
     try:
         catch_signals()
         p = subprocess.Popen([sys.executable, CSI_MOTION, "--iface", IFACE,
-                              "--http", str(DASHBOARD_PORT)])
+                              "--http", str(DASHBOARD_PORT), "--bind", bind])
         p.wait()
     except Interrupted:
         pass
@@ -612,6 +648,11 @@ def main(argv=None):
             p.add_argument("--fw", default=FW_DEFAULT, help="CSI firmware (default: %(default)s)")
             p.add_argument("--force", action="store_true",
                            help="go on even if this Pi is reached through wlan0")
+        if name == "run":
+            p.add_argument("--listen", metavar="ADDR",
+                           help="open the dashboard on this IPv4 address too, or "
+                                "'tailscale' for this Pi's Tailscale address; the "
+                                "dashboard has no password, so only on a private network")
     a = ap.parse_args(argv)
     try:
         a.fn(a)

@@ -8,6 +8,7 @@
 ```bash
 cd ~/pi-wifi-sensing
 sudo devices/rpi4/csi.py run                       # 켜기, 대시보드, Ctrl-C로 끄기
+sudo devices/rpi4/csi.py run --listen tailscale    # 대시보드를 Pi의 Tailscale 주소에도
 sudo devices/rpi4/csi.py on                        # 지금 연결의 채널과 BSSID로 켜기
 sudo devices/rpi4/csi.py on -c 149/80 -m <BSSID>   # 직접 지정
 sudo devices/rpi4/csi.py status                    # 펌웨어, 채널, 국가
@@ -66,6 +67,11 @@ CSI가 켜져 있지 않으면 아무것도 하지 않는다. 켜져 있으면:
 `on`, 그다음 `csi_motion.py --iface wlan0`(대시보드 127.0.0.1:8550), 그다음 `off`다.
 Ctrl-C로 끝나든 ssh 연결이 끊겨 끝나든 `off`는 Pi에서 실행된다. 앞선 세션이 남긴
 `csi_motion`이 8550 포트를 잡고 있으면 먼저 멈춘다.
+
+대시보드는 `127.0.0.1`에서만 열려 SSH 터널로 본다. `--listen ADDR`를 주면 그 IPv4 주소에서도
+연다. `--listen tailscale`은 Pi의 Tailscale 주소(`tailscale ip -4`)다. 다른 기기에서 터널 없이
+Pi로 바로 붙을 때 쓴다. 대시보드에는 비밀번호가 없으니 Tailscale처럼 나만 들어오는 망의
+주소에만 연다. 주소는 켜기 전에 확인하므로, Tailscale이 꺼져 있으면 아무것도 바꾸지 않고 멈춘다.
 
 `csi_motion`은 sudo로 실행돼도 패킷 소켓을 연 뒤 sudo를 실행한 사용자로 권한을 내린다.
 그래서 기록 파일(`data/csi.db`)은 그 사용자의 것이다.

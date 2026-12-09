@@ -63,14 +63,18 @@ ssh 연결이 끊겨도 Pi가 스스로 끈다. 처음 10초는 기준선을 잡
 
 - 다른 채널이나 공유기: `./run.sh <pi> -c 149/80 -m <BSSID>`
 - 이 컴퓨터의 8550 포트를 이미 쓰고 있으면: `PORT=8551 ./run.sh <pi>`
+- 다른 기기에서 Tailscale로 Pi에 바로 붙기: `./run.sh <pi> --listen tailscale`. Pi의 Tailscale
+  주소(`tailscale ip -4`)로 `http://<그 주소>:8550`을 연다. 대시보드에는 비밀번호가 없으니
+  Tailscale처럼 나만 들어오는 망의 주소에만 연다.
 - 빌드만: `./run.sh build`. 복사만: `./run.sh install <pi>`
 
 ### Pi에서 직접
 
 ```bash
 cd ~/pi-wifi-sensing
-sudo devices/rpi4/csi.py run      # 켜기, 대시보드(127.0.0.1:8550), Ctrl-C로 끄기
-sudo devices/rpi4/csi.py status   # 펌웨어, 채널, 국가
+sudo devices/rpi4/csi.py run                      # 켜기, 대시보드(127.0.0.1:8550), Ctrl-C로 끄기
+sudo devices/rpi4/csi.py run --listen tailscale   # 대시보드를 Pi의 Tailscale 주소에도 연다
+sudo devices/rpi4/csi.py status                   # 펌웨어, 채널, 국가
 ```
 
 `on`과 `off`로 따로 켜고 끌 수도 있다. 하는 일과 확인하는 것은

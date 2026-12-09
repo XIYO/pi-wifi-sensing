@@ -8,7 +8,8 @@
 #   ./run.sh install <pi>           only copy the code and out/ to the Pi
 #
 # <pi> is what you give ssh: user@host, or a Host from ~/.ssh/config.
-# csi options go to devices/rpi4/csi.py, e.g. -c 149/80 -m <BSSID>.
+# csi options go to devices/rpi4/csi.py, e.g. -c 149/80 -m <BSSID>, or
+# --listen tailscale to open the dashboard on the Pi's Tailscale address too.
 # PORT: dashboard port on this computer (8550). DEST: directory on the Pi,
 # relative to the home directory (pi-wifi-sensing).
 #

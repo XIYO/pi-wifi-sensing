@@ -10,9 +10,13 @@
   const subtitle = $derived.by(() => {
     const m = live.meta;
     const s = live.stats;
-    if (!m) return "CSI 프레임을 기다리는 중";
-    const parts = [`${m.label}, 송신기 ${m.mac}`, `코어 ${m.core}, 스트림 ${m.ss}`, `채널 ${m.channel}`, m.chip];
-    if (s) parts.push(`입력 ${s.source}`);
+    const c = live.host?.country;
+    const country = c ? `Wi-Fi 국가 ${c}` : null;
+    const parts = m
+      ? [`${m.label}, 송신기 ${m.mac}`, `코어 ${m.core}, 스트림 ${m.ss}`, `채널 ${m.channel}`, m.chip]
+      : ["CSI 프레임을 기다리는 중"];
+    if (m && s) parts.push(`입력 ${s.source}`);
+    if (country) parts.push(country);
     return parts.join(" \u00b7 ");
   });
   const connText = $derived({ connecting: "연결 중", live: "수신 중", down: "다시 연결하는 중" }[live.conn]);

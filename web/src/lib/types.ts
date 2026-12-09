@@ -16,6 +16,13 @@ export interface Meta {
   calib: number;
 }
 
+/** the machine csi_motion runs on (live capture only) */
+export interface Host {
+  iface: string;
+  /** Wi-Fi country of the kernel's regulatory domain, e.g. "KR"; null if unknown */
+  country: string | null;
+}
+
 export interface StreamRow {
   label: string;
   mac: string;

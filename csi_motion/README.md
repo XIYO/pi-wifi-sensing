@@ -57,6 +57,8 @@ sudo ./csi_motion.py --iface wlan0 --record csi.pcap   # analyze and keep the pa
 - **서브캐리어 위상:** 선형 성분(타이밍 오프셋과 공통 위상)을 제거한 최신 프레임.
 - **시간에 따른 진폭 편차:** 히트맵. 각 행이 한 프레임이고 최신이 맨 위다. 진폭에서 10초 평균을 뺀 값을 −3 dB(파랑)부터 +3 dB(빨강)까지 표시한다.
 - **움직임 이벤트와 스트림:** 표 두 개.
+- **Wi-Fi 국가 설정:** `--iface`로 실행하면 헤더와 이 카드에 Pi의 Wi-Fi 국가를 보여 주고
+  (`iw reg get`, 30초마다 확인), 국가를 바꾸는 방법을 적어 둔다. 이유는 [Wi-Fi 국가](#wi-fi-국가) 참고.
 - **기록 화면:** 헤더의 `실시간`/`기록` 전환에서 연다 (주소 `#history`). 1시간, 6시간,
   24시간, 7일 중 기간을 골라 점수 비율의 평균과 최대값을 구간별로 묶어 보여 주고,
   움직임이 있던 구간을 음영으로, 이벤트를 표로 보여 준다. 30초마다 새로 고친다.
@@ -68,9 +70,31 @@ sudo ./csi_motion.py --iface wlan0 --record csi.pcap   # analyze and keep the pa
 서버는 `/events`에서 Server-Sent Events를 발행하므로 다른 클라이언트도 데이터를
 쓸 수 있다:
 
+- `host`는 `--iface`일 때 시작할 때와 Wi-Fi 국가가 바뀔 때 온다 (`iface`, `country`).
 - `meta`는 분석 중인 스트림을 설명한다.
 - `stats`는 초당 한 번 온다.
 - `frame`은 분석된 프레임마다 오며, 초당 최대 `--ui-rate`개이고, 클라이언트가 연결되어 있을 때만 온다.
+
+## Wi-Fi 국가
+
+CSI를 받는 동안 `wlan0`은 공유기에 연결되어 있지 않다. 그래서 커널은 공유기가 알려
+주는 국가 대신 Pi에 설정한 국가를 쓰고, 펌웨어는 그 국가에서 허용하지 않는 채널로
+옮겨 달라는 요청을 오류 없이 무시한다. 이때 CSI는 하나도 들어오지 않는다.
+
+예를 들어 Raspberry Pi OS의 Wi-Fi 국가가 GB이면 bcm43455c0의 규정표
+(`cyfmac43455-sdio.clm_blob`)가 149~165번 채널을 막는다. 36~48번은 된다. 순정
+펌웨어(7.45.265)와 nexmon_csi 펌웨어(7.45.189)가 같다. 평소에는 공유기가 알려 주는
+국가를 따르므로 드러나지 않는다.
+
+국가는 실제 위치로 맞춘다. 한국은 KR이다.
+
+```bash
+sudo raspi-config nonint do_wifi_country KR   # 영구 설정 (cmdline.txt의 cfg80211.ieee80211_regdom)
+sudo iw reg set KR                            # 재부팅 전까지만
+iw reg get                                    # 확인
+```
+
+CSI를 설정한 뒤에는 `nexutil -k`로 칩이 요청한 채널에 실제로 있는지 확인한다.
 
 ## 분석 내용
 

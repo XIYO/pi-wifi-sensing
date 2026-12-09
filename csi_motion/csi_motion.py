@@ -23,10 +23,12 @@ import math
 import os
 import posixpath
 import queue
+import shutil
 import socket
 import sqlite3
 import statistics
 import struct
+import subprocess
 import sys
 import threading
 import time
@@ -813,9 +815,60 @@ def query_history(path, params, threshold, live_event=None):
 
 
 # --------------------------------------------------------------------------
+# host: Wi-Fi country
+#
+# While CSI is collected, wlan0 is not associated, so the kernel uses the
+# country set on the Pi instead of the one the access point announces, and the
+# firmware silently refuses the channels that country does not allow (with GB,
+# 149-165). The dashboard shows the country so this is easy to spot.
+
+def parse_reg_country(text):
+    """Country of the global regulatory domain in `iw reg get` output, e.g. 'KR'."""
+    in_global = False
+    for line in text.splitlines():
+        s = line.strip()
+        if s == "global":
+            in_global = True
+        elif s.startswith("phy#"):
+            in_global = False
+        elif in_global and s.startswith("country "):
+            return s.split()[1].rstrip(":")
+    return None
+
+
+def wifi_country():
+    """The current Wi-Fi country from `iw reg get`, or None without iw."""
+    iw = shutil.which("iw") or next(
+        (p for p in ("/usr/sbin/iw", "/sbin/iw") if os.path.exists(p)), None)
+    if not iw:
+        return None
+    try:
+        out = subprocess.run([iw, "reg", "get"], capture_output=True, text=True,
+                             timeout=5).stdout
+    except (OSError, subprocess.SubprocessError):
+        return None
+    return parse_reg_country(out)
+
+
+def watch_host(hub, iface, stop, every=30.0):
+    """Publish the interface and Wi-Fi country now and whenever the country changes."""
+    last = object()
+    while True:
+        country = wifi_country()
+        if country != last:
+            last = country
+            hub.publish("host", {"iface": iface, "country": country})
+            print("wifi country: %s" % (country or "unknown"), file=sys.stderr)
+        if stop.wait(every):
+            return
+
+
+# --------------------------------------------------------------------------
 # web server (Server-Sent Events)
 
 class Hub:
+    REPLAY = ("host", "meta", "stats")   # sent to a new client right away
+
     def __init__(self):
         self.lock = threading.Lock()
         self.clients = set()
@@ -825,7 +878,7 @@ class Hub:
     def subscribe(self):
         q = queue.Queue(maxsize=200)
         with self.lock:
-            for ev in ("meta", "stats"):
+            for ev in self.REPLAY:
                 if ev in self.last:
                     q.put_nowait(self.last[ev])
             self.clients.add(q)
@@ -838,7 +891,7 @@ class Hub:
     def publish(self, event, data):
         msg = ("event: %s\ndata: %s\n\n" % (event, json.dumps(data, separators=(",", ":")))).encode()
         with self.lock:
-            if event in ("meta", "stats"):
+            if event in self.REPLAY:
                 self.last[event] = msg
             for q in self.clients:
                 try:
@@ -1071,6 +1124,8 @@ def main():
     hub = Hub()
     store = Store(args.db, args.keep_days) if args.db else None
     proc = Processor(args, hub, store)
+    if args.iface:
+        threading.Thread(target=watch_host, args=(hub, args.iface, stop), daemon=True).start()
     history = None
     if store:
         print("history: %s" % args.db, file=sys.stderr)

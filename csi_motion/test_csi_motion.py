@@ -30,6 +30,32 @@ def run_capture(path, *extra, store=None):
     return proc
 
 
+class HostTest(unittest.TestCase):
+    IW = """global
+country KR: DFS-JP
+	(2400 - 2483 @ 40), (N/A, 23), (N/A)
+	(5725 - 5850 @ 80), (N/A, 23), (N/A)
+
+phy#1
+country 99: DFS-UNSET
+	(2402 - 2482 @ 40), (6, 20), (N/A)
+"""
+
+    def test_global_country(self):
+        self.assertEqual(cm.parse_reg_country(self.IW), "KR")
+
+    def test_ignores_phy_sections(self):
+        self.assertIsNone(cm.parse_reg_country("phy#1\ncountry 99: DFS-UNSET\n"))
+        self.assertEqual(cm.parse_reg_country("global\ncountry 00: DFS-UNSET\n"), "00")
+
+    def test_new_clients_get_the_host_info(self):
+        hub = cm.Hub()
+        hub.publish("host", {"iface": "wlan0", "country": "KR"})
+        msg = hub.subscribe().get_nowait().decode()
+        self.assertTrue(msg.startswith("event: host\n"))
+        self.assertIn('"country":"KR"', msg)
+
+
 class StaticFileTest(unittest.TestCase):
     def setUp(self):
         self.tmp = tempfile.TemporaryDirectory()

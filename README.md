@@ -33,6 +33,8 @@ nexmon과 nexmon_csi는 TU Darmstadt SEEMOO Lab의 프로젝트다. `nexmon/`은
 - 펌웨어를 빌드할 Docker 호스트 (Mac, x86 Linux 등)
 - 대시보드를 빌드할 [Vite+](https://viteplus.dev) (`vp`) 또는 Node.js와 pnpm. Pi에는 빌드 결과만 있으면 된다
 - 감지에 쓸 Wi-Fi 공유기 (Pi와 같은 공간)
+- 실제 위치로 맞춘 Pi의 Wi-Fi 국가 (`sudo raspi-config nonint do_wifi_country KR`).
+  다르면 일부 채널에서 CSI가 들어오지 않는다 ([이유](csi_motion/README.md#wi-fi-국가))
 
 ## 설치
 
@@ -163,6 +165,8 @@ Wi-Fi(OFDM)는 한 채널을 수십~수백 개의 서브캐리어로 나눠 보�
 ## 참고
 
 - CSI 수집 중에는 `wlan0`이 공유기에 연결되어 있지 않다. 유선으로 접속해서 쓴다.
+- 149~165번처럼 일부 채널에서만 CSI가 들어오지 않으면 Wi-Fi 국가를 확인한다. 대시보드
+  아래쪽에 지금 국가와 바꾸는 방법이 나온다.
 - 모든 변경은 휘발성이다. 재부팅하면 순정 상태로 돌아온다.
 - `csi_motion.py`는 Python 3 표준 라이브러리만 쓴다. Pi에 따로 설치할 것이 없다.
 - Pi 없이 대시보드를 보려면 합성 데이터를 만든다:

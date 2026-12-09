@@ -84,3 +84,12 @@ describe("Live", () => {
     expect(l.wf.count).toBe(0);
   });
 });
+
+describe("Live host", () => {
+  it("keeps the Wi-Fi country", () => {
+    const l = new Live();
+    expect(l.host).toBeNull();
+    l.onHost({ iface: "wlan0", country: "KR" });
+    expect(l.host?.country).toBe("KR");
+  });
+});

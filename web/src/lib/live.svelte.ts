@@ -1,5 +1,5 @@
 import { pushMotion } from "./motion";
-import type { Frame, Meta, MotionPoint, Stats } from "./types";
+import type { Frame, Host, Meta, MotionPoint, Stats } from "./types";
 import { WaterfallBuffer } from "./waterfall";
 
 export const MOTION_SPAN = 60; // seconds in the motion chart
@@ -13,12 +13,17 @@ export type ConnState = "connecting" | "live" | "down";
  */
 export class Live {
   conn = $state<ConnState>("connecting");
+  host = $state.raw<Host | null>(null);
   meta = $state.raw<Meta | null>(null);
   stats = $state.raw<Stats | null>(null);
   tick = $state(0);
   frame: Frame | null = null;
   motion: MotionPoint[] = [];
   wf = new WaterfallBuffer(WF_ROWS);
+
+  onHost(h: Host): void {
+    this.host = h;
+  }
 
   onMeta(m: Meta): void {
     this.meta = m;
@@ -53,6 +58,7 @@ export class Live {
     const es = new EventSource(url);
     es.addEventListener("open", () => (this.conn = "live"));
     es.addEventListener("error", () => (this.conn = "down"));
+    es.addEventListener("host", (e) => this.onHost(JSON.parse(e.data)));
     es.addEventListener("meta", (e) => this.onMeta(JSON.parse(e.data)));
     es.addEventListener("stats", (e) => this.onStats(JSON.parse(e.data)));
     es.addEventListener("frame", (e) => this.onFrame(JSON.parse(e.data)));

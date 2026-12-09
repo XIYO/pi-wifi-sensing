@@ -14,10 +14,11 @@ nexmon 프로젝트를 submodule로 특정 커밋에 고정해 쓴다.
 
 | 경로 | 내용 |
 |---|---|
-| `csi_motion/` | CSI 수집, 움직임 감지, 웹 대시보드 서버 (Python 표준 라이브러리만 사용) |
+| `csi_motion/` | CSI 수집, 움직임 감지, 대시보드 서버 (Python 표준 라이브러리만 사용) |
+| `web/` | 대시보드 화면 (Svelte 5, Vite+, Skeleton, Tailwind). 빌드 결과는 `out/web` |
 | `scripts/` | Pi에서 드라이버와 펌웨어를 올리고 내리는 스크립트, CSI 수집 시작 |
 | `firmware/` | 펌웨어 빌드용 i386 Docker 환경 |
-| `setup.sh` | 펌웨어 빌드, Pi에서 드라이버와 도구 빌드 및 배치 |
+| `setup.sh` | 펌웨어와 대시보드 빌드, Pi에서 드라이버와 도구 빌드 및 배치 |
 | `nexmon/` | submodule, [XIYO/nexmon](https://github.com/XIYO/nexmon): 펌웨어 패치 프레임워크, `nexutil`, 커널 6.18용 brcmfmac nexmon 드라이버 (`patches/driver/brcmfmac_6.18.y-nexmon`) |
 | `nexmon_csi/` | submodule, [seemoo-lab/nexmon_csi](https://github.com/seemoo-lab/nexmon_csi) 원본: CSI 추출 펌웨어 패치, `makecsiparams` |
 
@@ -30,6 +31,7 @@ nexmon과 nexmon_csi는 TU Darmstadt SEEMOO Lab의 프로젝트다. `nexmon/`은
 - Raspberry Pi 4 Model B, Raspberry Pi OS(Debian 13), 커널 `6.18.x`
 - Pi의 유선 연결 (CSI 수집 중에는 Wi-Fi 연결이 끊긴다)
 - 펌웨어를 빌드할 Docker 호스트 (Mac, x86 Linux 등)
+- 대시보드를 빌드할 [Vite+](https://viteplus.dev) (`vp`) 또는 Node.js와 pnpm. Pi에는 빌드 결과만 있으면 된다
 - 감지에 쓸 Wi-Fi 공유기 (Pi와 같은 공간)
 
 ## 설치
@@ -57,13 +59,22 @@ nexmon.org로 보내지 않도록 `DISABLE_STATISTICS`를 만든다.
 Pi에서 직접 빌드하려면 i386 에뮬레이션(qemu binfmt)이 필요하므로 다른 호스트에서
 빌드해 옮기는 편이 낫다.
 
-빌드한 펌웨어를 Pi의 같은 저장소로 옮긴다.
+### 3. 대시보드 빌드
 
 ```bash
-scp out/brcmfmac43455-sdio.bin pi:pi-wifi-sensing/out/
+./setup.sh web
 ```
 
-### 3. 드라이버와 도구 (Pi)
+`web/`의 Svelte 앱을 Vite+로 빌드해 `out/web`에 둔다. 결과는 정적 파일이라
+`csi_motion.py`가 그대로 서빙하고, Pi에 Node.js가 없어도 된다.
+
+빌드한 펌웨어와 대시보드를 Pi의 같은 저장소로 옮긴다.
+
+```bash
+rsync -a out/ pi:pi-wifi-sensing/out/
+```
+
+### 4. 드라이버와 도구 (Pi)
 
 ```bash
 sudo apt install linux-headers-$(uname -r) build-essential
@@ -107,6 +118,7 @@ ssh -t -L 8550:127.0.0.1:8550 pi \
 움직이지 않는다.
 
 - 대시보드 없이 상태만 보려면 `--text --http 0`을 붙인다.
+- 빌드한 대시보드를 다른 곳에 두었다면 `--web <디렉터리>`로 지정한다.
 - Tailscale 같은 사설망에서 바로 보려면 `--bind <Pi의 사설망 주소>`로 띄운다.
 - 수집한 패킷을 저장하려면 `--record csi.pcap`, 나중에 다시 보려면 `--pcap csi.pcap`.
 
@@ -149,7 +161,10 @@ Wi-Fi(OFDM)는 한 채널을 수십~수백 개의 서브캐리어로 나눠 보�
 
 - CSI 수집 중에는 `wlan0`이 공유기에 연결되어 있지 않다. 유선으로 접속해서 쓴다.
 - 모든 변경은 휘발성이다. 재부팅하면 순정 상태로 돌아온다.
-- `csi_motion.py`는 Python 3 표준 라이브러리만 쓴다. 따로 설치할 것이 없다.
+- `csi_motion.py`는 Python 3 표준 라이브러리만 쓴다. Pi에 따로 설치할 것이 없다.
+- Pi 없이 대시보드를 보려면 합성 데이터를 만든다:
+  `csi_motion/synth_pcap.py demo.pcap && csi_motion/csi_motion.py --pcap demo.pcap`.
+  대시보드 개발 방법은 [web/README.md](web/README.md)에 있다.
 - 커널 6.18 드라이버는 upstream에 아직 반영되지 않았다. PR용 영어 브랜치는
   [XIYO/nexmon](https://github.com/XIYO/nexmon)의 `feat/kernel-6.18`이다.
 
@@ -159,6 +174,6 @@ Wi-Fi(OFDM)는 한 채널을 수십~수백 개의 서브캐리어로 나눠 보�
 
 | 대상 | 라이선스 |
 |---|---|
-| 이 저장소 (`csi_motion/`, `scripts/`, `firmware/`, `setup.sh`, 문서) | Apache-2.0 |
+| 이 저장소 (`csi_motion/`, `web/`, `scripts/`, `firmware/`, `setup.sh`, 문서) | Apache-2.0 |
 | `nexmon/patches/driver/brcmfmac_6.18.y-nexmon` (드라이버) | GPL-2.0 (Linux 커널 brcmfmac에서 파생) |
 | 그 밖의 `nexmon/`, `nexmon_csi/` | 각 원본 저장소의 조건 (nexmon은 GPL-3.0) |

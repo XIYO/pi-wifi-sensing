@@ -5,7 +5,8 @@ Reads the UDP/5500 CSI packets of the nexmon_csi firmware (int16 CSI format of
 the bcm43455c0 and bcm4339) live from a network interface or from a pcap file
 or stream, detects motion from the variation of the CSI amplitude and serves a
 web dashboard (Server-Sent Events) and/or prints one status line per second.
-Python 3 standard library only.
+Python 3 standard library only. The dashboard is the build of ../web
+(../setup.sh web), served from ../out/web.
 
   sudo ./csi_motion.py --iface wlan0                 # dashboard on 127.0.0.1:8550
   sudo ./csi_motion.py --iface wlan0 --text --http 0 # status lines only
@@ -20,6 +21,7 @@ import collections
 import json
 import math
 import os
+import posixpath
 import queue
 import socket
 import statistics
@@ -28,6 +30,7 @@ import sys
 import threading
 import time
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from urllib.parse import unquote
 
 CSI_MAGIC = 0x1111
 CHIPS = {1: "bcm4339", 3: "bcm4358", 101: "bcm43455c0", 106: "bcm4366c0"}
@@ -35,6 +38,7 @@ INT16_CHIPS = {1, 101}          # chips sending int16 real/imaginary pairs
 ETH_P_IP = 0x0800
 LINKTYPE_ETHERNET, LINKTYPE_LINUX_SLL, LINKTYPE_LINUX_SLL2 = 1, 113, 276
 HERE = os.path.dirname(os.path.abspath(__file__))
+WEB_DEFAULT = os.path.join(os.path.dirname(HERE), "out", "web")   # ../setup.sh web
 
 
 # --------------------------------------------------------------------------
@@ -653,20 +657,39 @@ class Hub:
                         pass
 
 
-def load_asset(name):
-    with open(os.path.join(HERE, "web", name), "rb") as fh:
-        return fh.read()
+CONTENT_TYPES = {".html": "text/html; charset=utf-8", ".js": "text/javascript; charset=utf-8",
+                 ".css": "text/css; charset=utf-8", ".json": "application/json",
+                 ".svg": "image/svg+xml", ".png": "image/png", ".ico": "image/x-icon",
+                 ".woff2": "font/woff2", ".txt": "text/plain; charset=utf-8"}
+# Style attributes are allowed for the positions and sizes the dashboard
+# components set; style elements and scripts must come from this server.
+CSP = ("default-src 'none'; script-src 'self'; style-src 'self'; "
+       "style-src-attr 'unsafe-inline'; connect-src 'self'; img-src 'self' data:; "
+       "font-src 'self'; base-uri 'none'; form-action 'none'; frame-ancestors 'none'")
+NOT_BUILT = """<!doctype html>
+<html lang="ko"><meta charset="utf-8"><title>csi_motion</title>
+<h1>대시보드가 아직 빌드되지 않았다</h1>
+<p>저장소 루트에서 <code>./setup.sh web</code>을 실행하거나, 다른 컴퓨터에서 빌드한
+<code>out/web</code>을 복사한다. 데이터 스트림은 <a href="events">/events</a>에서 계속 나온다.</p>
+<p>찾은 위치: <code>%s</code></p>
+"""
 
 
-ASSETS = {"/": ("index.html", "text/html; charset=utf-8"),
-          "/index.html": ("index.html", "text/html; charset=utf-8"),
-          "/app.css": ("app.css", "text/css; charset=utf-8"),
-          "/app.js": ("app.js", "text/javascript; charset=utf-8")}
-CSP = ("default-src 'none'; script-src 'self'; style-src 'self'; connect-src 'self'; "
-       "img-src 'self'; base-uri 'none'; form-action 'none'; frame-ancestors 'none'")
+def static_file(root, url_path):
+    """The file under root for a URL path, or None. Never leaves root."""
+    rel = posixpath.normpath(unquote(url_path)).lstrip("/")
+    if rel in ("", "."):
+        rel = "index.html"
+    base = os.path.realpath(root)
+    full = os.path.realpath(os.path.join(base, *rel.split("/")))
+    if full != base and not full.startswith(base + os.sep):
+        return None
+    if os.path.isdir(full):
+        full = os.path.join(full, "index.html")
+    return full if os.path.isfile(full) else None
 
 
-def make_handler(hub, stop):
+def make_handler(hub, stop, web_root):
     class Handler(BaseHTTPRequestHandler):
         server_version = "csi_motion"
         protocol_version = "HTTP/1.1"
@@ -674,16 +697,24 @@ def make_handler(hub, stop):
         def log_message(self, fmt, *args):
             pass
 
-        def _headers(self, code, ctype, length=None):
+        def _headers(self, code, ctype, length=None, cache="no-store"):
             self.send_response(code)
             self.send_header("Content-Type", ctype)
-            self.send_header("Cache-Control", "no-store")
+            self.send_header("Cache-Control", cache)
             self.send_header("X-Content-Type-Options", "nosniff")
             self.send_header("Content-Security-Policy", CSP)
             self.send_header("Referrer-Policy", "no-referrer")
             if length is not None:
                 self.send_header("Content-Length", str(length))
             self.end_headers()
+
+        def _send(self, code, ctype, body, cache="no-store"):
+            self._headers(code, ctype, len(body), cache)
+            if self.command != "HEAD":
+                self.wfile.write(body)
+
+        def do_HEAD(self):
+            self.do_GET()
 
         def do_GET(self):
             path = self.path.split("?", 1)[0]
@@ -692,12 +723,19 @@ def make_handler(hub, stop):
             if path == "/favicon.ico":
                 self._headers(204, "text/plain; charset=utf-8", 0)
                 return
-            if path in ASSETS:
-                name, ctype = ASSETS[path]
-                body = load_asset(name)
-                self._headers(200, ctype, len(body))
-                self.wfile.write(body)
-                return
+            full = static_file(web_root, path)
+            if full is None and path in ("/", "/index.html"):
+                return self._send(200, "text/html; charset=utf-8",
+                                  (NOT_BUILT % web_root).encode())
+            if full is not None:
+                ext = os.path.splitext(full)[1].lower()
+                with open(full, "rb") as fh:
+                    body = fh.read()
+                # file names under assets/ carry a content hash
+                cache = ("public, max-age=31536000, immutable"
+                         if path.startswith("/assets/") else "no-store")
+                return self._send(200, CONTENT_TYPES.get(ext, "application/octet-stream"),
+                                  body, cache)
             body = b"not found\n"
             self._headers(404, "text/plain; charset=utf-8", len(body))
             self.wfile.write(body)
@@ -775,6 +813,9 @@ def build_parser():
     ap.add_argument("--http", type=int, default=8550, help="dashboard port, 0 = off (default 8550)")
     ap.add_argument("--bind", default="127.0.0.1",
                     help="dashboard address (default 127.0.0.1, use an SSH tunnel)")
+    ap.add_argument("--web", default=WEB_DEFAULT,
+                    help="directory of the built dashboard (default: out/web of the "
+                         "repository, see ../setup.sh web)")
     ap.add_argument("--text", action="store_true", help="print one status line per second")
     ap.add_argument("--class", dest="cls", default="auto",
                     help="stream class to analyze, e.g. '20 MHz @ ch36' (default: auto, "
@@ -814,7 +855,7 @@ def main():
     proc = Processor(args, hub)
     httpd = None
     if args.http:
-        httpd = ThreadingHTTPServer((args.bind, args.http), make_handler(hub, stop))
+        httpd = ThreadingHTTPServer((args.bind, args.http), make_handler(hub, stop, args.web))
         httpd.daemon_threads = True
         threading.Thread(target=httpd.serve_forever, daemon=True).start()
         print("dashboard: http://%s:%d/" % (args.bind, args.http), file=sys.stderr)

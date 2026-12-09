@@ -21,6 +21,11 @@ sudo ./csi_motion.py --iface wlan0                  # dashboard on 127.0.0.1:855
 sudo ./csi_motion.py --iface wlan0 --text --http 0  # status lines only
 ```
 
+대시보드 화면은 [../web](../web)의 Svelte 앱을 빌드한 것이다. 저장소 루트에서
+`./setup.sh web`으로 `out/web`에 빌드하면 `csi_motion.py`가 그 디렉터리를
+서빙한다. 다른 곳에 두었다면 `--web`으로 지정한다. 빌드가 없어도 `/events`
+스트림과 `--text` 출력은 그대로 동작한다.
+
 대시보드는 `127.0.0.1`에서만 수신한다. 다른 컴퓨터에서 보려면 SSH 터널을 통해
 도구를 실행하고 http://localhost:8550/ 을 연다. 다음 명령 하나로 둘 다 시작하고,
 Ctrl-C로 둘 다 멈춘다:
@@ -125,6 +130,18 @@ sudo ./csi_motion.py --iface wlan0 --record csi.pcap   # analyze and keep the pa
 **부하.** 라즈베리파이 4에서 초당 약 35프레임, 대시보드 하나가 연결된 상태로 코어
 하나의 약 5%와 메모리 21 MB를 사용한다.
 
+## 테스트
+
+Pi 없이 확인할 수 있도록 합성 캡처를 만드는 `synth_pcap.py`가 있다. 정적인
+전파 경로 몇 개에, 지정한 구간 동안 움직이는 경로 하나를 더해 bcm43455c0 형식의
+UDP/5500 패킷을 만든다.
+
+```bash
+./synth_pcap.py demo.pcap --seconds 180 --motion 40:55,100:120
+./csi_motion.py --pcap demo.pcap
+python3 -m unittest discover -s .      # 파서, 감지기, 정적 파일 서빙 테스트
+```
+
 ## 옵션
 
 | 옵션 | 기본값 | 의미 |
@@ -134,6 +151,7 @@ sudo ./csi_motion.py --iface wlan0 --record csi.pcap   # analyze and keep the pa
 | `--speed` | 1 | pcap 재생 속도, 0 = 최대한 빠르게 |
 | `--http` | 8550 | 대시보드 포트, 0 = 끔 |
 | `--bind` | 127.0.0.1 | 대시보드 주소 |
+| `--web` | `../out/web` | 빌드한 대시보드 디렉터리 |
 | `--text` | off | 초당 한 줄씩 상태 출력 |
 | `--class` | auto | 스트림 클래스, 예: `'20 MHz @ ch36'` |
 | `--mac`, `--fc` | all | 이 송신기 / 프레임 제어 바이트만 (쉼표로 구분) |

@@ -106,6 +106,22 @@ class ParseTest(unittest.TestCase):
     def test_country(self):
         self.assertEqual(csi.parse_reg_country("global\ncountry KR: DFS-ETSI\n\t(2400 - 2483 @ 40)\n"), "KR")
 
+    def test_country_ignores_phy_sections(self):
+        text = "global\ncountry 00: DFS-UNSET\n\nphy#0 (self-managed)\ncountry KR: DFS-ETSI\n"
+        self.assertEqual(csi.parse_reg_country(text), "00")
+        self.assertIsNone(csi.parse_reg_country("phy#0\ncountry KR: DFS-ETSI\n"))
+
+    def test_ssh_peers(self):
+        text = ("0      0      192.0.2.10:22      198.51.100.5:61924\n"
+                "0      0      [::ffff:192.0.2.10]:22      [::ffff:192.0.2.20]:50000\n"
+                "0      0      [fe80::1%eth0]:22      [fe80::2%eth0]:40000\n")
+        self.assertEqual(csi.parse_ssh_peers(text), ["198.51.100.5", "192.0.2.20", "fe80::2"])
+
+    def test_route_dev(self):
+        self.assertEqual(csi.parse_route_dev(
+            "1.1.1.1 via 192.0.2.1 dev eth0 src 192.0.2.10 uid 1000 \\    cache "), "eth0")
+        self.assertIsNone(csi.parse_route_dev("RTNETLINK answers: Network is unreachable"))
+
 
 if __name__ == "__main__":
     unittest.main()

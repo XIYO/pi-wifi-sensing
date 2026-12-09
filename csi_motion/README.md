@@ -13,8 +13,9 @@ bcm43455c0 (Raspberry Pi 3B+/4/5)과 bcm4339의 int16 CSI 형식을 해석한다
 
 ## 사용법
 
-먼저 CSI 추출을 시작한다 (라즈베리파이 4는 `sudo ../devices/rpi4/csi.py on`). 그다음
-라즈베리파이에서:
+보통은 저장소 루트의 `./run.sh <pi>`가 CSI를 켜고 이 도구를 대시보드와 함께 실행한다.
+직접 실행하려면 먼저 CSI 추출을 시작하고 (라즈베리파이 4는 저장소에서
+`sudo devices/rpi4/csi.py on`), 그다음 라즈베리파이의 이 디렉터리에서:
 
 ```bash
 sudo ./csi_motion.py --iface wlan0                  # dashboard on 127.0.0.1:8550
@@ -22,17 +23,17 @@ sudo ./csi_motion.py --iface wlan0 --text --http 0  # status lines only
 ```
 
 대시보드 화면은 [../web](../web)의 Svelte 앱을 빌드한 것이다. 저장소 루트에서
-`./build.sh web`으로 `out/web`에 빌드하면 `csi_motion.py`가 그 디렉터리를
+`./run.sh build web`으로 `out/web`에 빌드하면 `csi_motion.py`가 그 디렉터리를
 서빙한다. 다른 곳에 두었다면 `--web`으로 지정한다. 빌드가 없어도 `/events`
 스트림과 `--text` 출력은 그대로 동작한다.
 
 `--iface`로 실행하면 초당 한 번의 상태와 끝난 움직임 이벤트를 저장소의
 `data/csi.db`(SQLite)에 저장하고, 대시보드의 기록 화면에서 지난 기간을 본다.
-자세한 내용은 [기록 저장](#기록-저장)에 있다.
+sudo로 실행해도 패킷 소켓을 연 뒤 sudo를 실행한 사용자로 권한을 내리므로, 기록 파일은
+그 사용자의 것이다. 자세한 내용은 [기록 저장](#기록-저장)에 있다.
 
 대시보드는 `127.0.0.1`에서만 수신한다. 다른 컴퓨터에서 보려면 SSH 터널을 통해
-도구를 실행하고 http://localhost:8550/ 을 연다. 다음 명령 하나로 둘 다 시작하고,
-Ctrl-C로 둘 다 멈춘다:
+도구를 실행하고 http://localhost:8550/ 을 연다 (`run.sh`가 하는 일이다). 직접 하려면:
 
 ```bash
 ssh -t -L 8550:127.0.0.1:8550 pi 'sudo pi-wifi-sensing/csi_motion/csi_motion.py --iface wlan0'
@@ -42,7 +43,7 @@ ssh -t -L 8550:127.0.0.1:8550 pi 'sudo pi-wifi-sensing/csi_motion/csi_motion.py 
 
 ```bash
 ./csi_motion.py --pcap capture.pcap              # replay at the recorded speed (--speed 0: as fast as possible)
-ssh pi "sudo tcpdump -i wlan0 -U -s0 -w - udp dst port 5500" | ./csi_motion.py --pcap -
+ssh pi "sudo tcpdump -i wlan0 -U -s0 -w - udp dst port 5500" | ./csi_motion.py --pcap -   # Pi에 tcpdump가 있을 때
 sudo ./csi_motion.py --iface wlan0 --record csi.pcap   # analyze and keep the packets
 ```
 
@@ -91,7 +92,7 @@ CSI를 받는 동안 `wlan0`은 공유기에 연결되어 있지 않다. 그래�
 ```bash
 sudo raspi-config nonint do_wifi_country KR   # 영구 설정 (cmdline.txt의 cfg80211.ieee80211_regdom)
 sudo iw reg set KR                            # 재부팅 전까지만
-iw reg get                                    # 확인
+sudo iw reg get                               # 확인
 ```
 
 라즈베리파이 4의 `csi.py on`은 CSI를 켠 뒤 채널을 다시 읽는다. 요청한 채널이 아니면
@@ -153,8 +154,8 @@ iw reg get                                    # 확인
    위에 머물면 움직임으로 보고한다. 비율이 1초 넘게 0.75 x threshold 아래에 있으면
    움직임이 끝난다.
 
-**예상 결과.** 액세스 포인트 하나에서 초당 약 35개의 CSI 프레임을 받는 가정
-환경에서, 조용한 구간의 비율은 1~2 사이를 오갔고 움직임 이벤트 동안에는 3~13
+**예상 결과.** 액세스 포인트 하나에서 초당 약 35개의 CSI 프레임을 받던 가정
+환경(공유기가 다른 기기와 트래픽을 주고받던 때)에서, 조용한 구간의 비율은 1~2 사이를 오갔고 움직임 이벤트 동안에는 3~13
 사이에서 정점을 찍었다.
 
 - 잘못된 이벤트를 줄이려면 `--threshold`(예: 3)나 `--min-duration`(예: 1)을
@@ -195,6 +196,7 @@ Python 표준 라이브러리의 `sqlite3`로 저장하므로 따로 설치할 �
 
 ```bash
 curl -s 'http://127.0.0.1:8550/api/history?range=86400&points=24'   # 지난 24시간, 1시간 단위
+# sqlite3 명령이 없으면 sudo apt install sqlite3
 sqlite3 data/csi.db 'select datetime(start, "unixepoch", "localtime"), end - start, peak from events order by start desc limit 10'
 ```
 

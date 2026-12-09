@@ -1,6 +1,6 @@
 #!/bin/bash
 # Build the nexmon_csi firmware for the bcm43455c0 (7.45.189) inside the i386
-# container from the Dockerfile next to this script (see ../build.sh firmware).
+# container from the Dockerfile next to this script (see ../run.sh build firmware).
 # Expects a scratch copy of the nexmon tree at /work/nexmon, with nexmon_csi at
 # patches/bcm43455c0/7_45_189/nexmon_csi (the build writes into the tree).
 # Output: patches/bcm43455c0/7_45_189/nexmon_csi/brcmfmac43455-sdio.bin

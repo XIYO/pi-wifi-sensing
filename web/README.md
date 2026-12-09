@@ -16,13 +16,13 @@ vp dev                                                       # /events, /api를 
 Pi의 실제 데이터를 보려면 SSH 터널로 Pi의 8550 포트를 로컬 8550에 연결한 뒤
 `vp dev`를 실행한다. 다른 주소는 `CSI_BACKEND=http://host:port vp dev`로 지정한다.
 
-| 명령           | 하는 일                                        |
-| -------------- | ---------------------------------------------- |
-| `vp dev`       | 개발 서버                                      |
-| `vp build`     | `../out/web`에 빌드 (`../build.sh web`과 같다) |
-| `vp test`      | Vitest 단위 테스트 (`src/**/*.test.ts`)        |
-| `vp check`     | 포맷, 린트, 타입 검사                          |
-| `vp run check` | `vp check`와 `svelte-check`                    |
+| 명령           | 하는 일                                            |
+| -------------- | -------------------------------------------------- |
+| `vp dev`       | 개발 서버                                          |
+| `vp build`     | `../out/web`에 빌드 (`../run.sh build web`과 같다) |
+| `vp test`      | Vitest 단위 테스트 (`src/**/*.test.ts`)            |
+| `vp check`     | 포맷, 린트, 타입 검사                              |
+| `vp run check` | `vp check`와 `svelte-check`                        |
 
 ## 구조
 

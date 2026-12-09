@@ -6,7 +6,7 @@ the bcm43455c0 and bcm4339) live from a network interface or from a pcap file
 or stream, detects motion from the variation of the CSI amplitude and serves a
 web dashboard (Server-Sent Events) and/or prints one status line per second.
 Python 3 standard library only. The dashboard is the build of ../web
-(../build.sh web), served from ../out/web.
+(../run.sh build web), served from ../out/web.
 
   sudo ./csi_motion.py --iface wlan0                 # dashboard on 127.0.0.1:8550
   sudo ./csi_motion.py --iface wlan0 --text --http 0 # status lines only
@@ -22,6 +22,7 @@ import json
 import math
 import os
 import posixpath
+import pwd
 import queue
 import shutil
 import socket
@@ -41,27 +42,60 @@ INT16_CHIPS = {1, 101}          # chips sending int16 real/imaginary pairs
 ETH_P_IP = 0x0800
 LINKTYPE_ETHERNET, LINKTYPE_LINUX_SLL, LINKTYPE_LINUX_SLL2 = 1, 113, 276
 HERE = os.path.dirname(os.path.abspath(__file__))
-WEB_DEFAULT = os.path.join(os.path.dirname(HERE), "out", "web")   # ../build.sh web
+WEB_DEFAULT = os.path.join(os.path.dirname(HERE), "out", "web")   # ../run.sh build web
 DB_DEFAULT = os.path.join(os.path.dirname(HERE), "data", "csi.db")
 
 
 # --------------------------------------------------------------------------
 # packet sources: yield (timestamp, linktype, frame)
 
-def live_frames(iface, stop):
+def open_live(iface):
     sock = socket.socket(socket.AF_PACKET, socket.SOCK_RAW, socket.htons(ETH_P_IP))
     sock.setsockopt(socket.SOL_SOCKET, socket.SO_RCVBUF, 4 << 20)
     sock.bind((iface, 0))
     sock.settimeout(0.5)
+    return sock
+
+
+def live_frames(sock, stop):
     try:
         while not stop.is_set():
             try:
                 data = sock.recv(65535)
             except socket.timeout:
                 continue
+            except OSError as e:          # the interface went away, e.g. csi.py off
+                print("capture stopped: %s" % e.strerror, file=sys.stderr)
+                return
             yield time.time(), LINKTYPE_ETHERNET, data
     finally:
         sock.close()
+
+
+def drop_privileges(db):
+    """Once the raw socket is open, go on as the user who ran sudo, so that the
+    history database and recordings belong to them and not to root."""
+    uid = os.environ.get("SUDO_UID")
+    if os.geteuid() != 0 or not uid or int(uid) == 0:
+        return
+    uid, gid = int(uid), int(os.environ.get("SUDO_GID", uid))
+    if db:  # take back what an earlier run as root created
+        d = os.path.dirname(os.path.abspath(db))
+        os.makedirs(d, exist_ok=True)
+        for p in [d] + [db + s for s in ("", "-wal", "-shm", "-journal")]:
+            if os.path.exists(p):
+                os.chown(p, uid, gid)
+    try:
+        os.initgroups(pwd.getpwuid(uid).pw_name, gid)
+    except KeyError:
+        os.setgroups([])
+    os.setgid(gid)
+    os.setuid(uid)
+
+
+def fail(msg):
+    print("csi_motion: " + msg, file=sys.stderr)
+    sys.exit(1)
 
 
 def _read_exact(f, n):
@@ -916,7 +950,7 @@ CSP = ("default-src 'none'; script-src 'self'; style-src 'self'; "
 NOT_BUILT = """<!doctype html>
 <html lang="ko"><meta charset="utf-8"><title>csi_motion</title>
 <h1>대시보드가 아직 빌드되지 않았다</h1>
-<p>저장소 루트에서 <code>./build.sh web</code>을 실행하거나, 다른 컴퓨터에서 빌드한
+<p>빌드한 컴퓨터에서 <code>./run.sh build web</code>으로 빌드하고 <code>./run.sh install &lt;pi&gt;</code>로
 <code>out/web</code>을 복사한다. 데이터 스트림은 <a href="events">/events</a>에서 계속 나온다.</p>
 <p>찾은 위치: <code>%s</code></p>
 """
@@ -1076,7 +1110,7 @@ def build_parser():
                     help="dashboard address (default 127.0.0.1, use an SSH tunnel)")
     ap.add_argument("--web", default=WEB_DEFAULT,
                     help="directory of the built dashboard (default: out/web of the "
-                         "repository, see ../build.sh web)")
+                         "repository, see ../run.sh build web)")
     ap.add_argument("--text", action="store_true", help="print one status line per second")
     ap.add_argument("--class", dest="cls", default="auto",
                     help="stream class to analyze, e.g. '20 MHz @ ch36' (default: auto, "
@@ -1120,9 +1154,25 @@ def main():
         args.db = None
     elif args.db is None and args.iface:
         args.db = DB_DEFAULT
+    sock = None
+    if args.pcap and args.pcap != "-" and not os.path.isfile(args.pcap):
+        fail("%s: no such file" % args.pcap)
+    if args.iface and not hasattr(socket, "AF_PACKET"):
+        fail("--iface needs Linux; replay a capture with --pcap here")
+    if args.iface:
+        try:
+            sock = open_live(args.iface)
+        except PermissionError:
+            fail("capturing needs root: run with sudo")
+        except OSError as e:
+            fail("%s: %s" % (args.iface, e.strerror))
+        drop_privileges(args.db)
     stop = threading.Event()
     hub = Hub()
-    store = Store(args.db, args.keep_days) if args.db else None
+    try:
+        store = Store(args.db, args.keep_days) if args.db else None
+    except (OSError, sqlite3.Error) as e:
+        fail("%s: %s (--no-db runs without the history)" % (args.db, e))
     proc = Processor(args, hub, store)
     if args.iface:
         threading.Thread(target=watch_host, args=(hub, args.iface, stop), daemon=True).start()
@@ -1136,13 +1186,17 @@ def main():
             return query_history(args.db, params, args.threshold, live)
     httpd = None
     if args.http:
-        httpd = ThreadingHTTPServer((args.bind, args.http),
-                                    make_handler(hub, stop, args.web, history))
+        try:
+            httpd = ThreadingHTTPServer((args.bind, args.http),
+                                        make_handler(hub, stop, args.web, history))
+        except OSError as e:
+            fail("cannot listen on %s:%d: %s (--http picks another port)"
+                 % (args.bind, args.http, e.strerror))
         httpd.daemon_threads = True
         threading.Thread(target=httpd.serve_forever, daemon=True).start()
         print("dashboard: http://%s:%d/" % (args.bind, args.http), file=sys.stderr)
 
-    frames = live_frames(args.iface, stop) if args.iface else \
+    frames = live_frames(sock, stop) if args.iface else \
         pcap_frames(args.pcap, args.speed, stop)
     rec = None
     next_text = 0.0

@@ -1,4 +1,5 @@
 out/
 .cache/
+*.pcap
 __pycache__/
 data/

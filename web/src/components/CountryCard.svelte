@@ -19,9 +19,8 @@
     36~48번은 된다. 국가를 실제 위치로 맞춘다. 한국은 KR이다.
   </p>
   <pre class="bg-surface-200-800 overflow-x-auto rounded p-3 text-xs"><code
-      >sudo raspi-config nonint do_wifi_country KR   # 영구 설정, 부팅 옵션에 기록
-sudo iw reg set KR                            # 재부팅 전까지만
-iw reg get                                    # 지금 국가 확인
-sudo devices/rpi4/csi.py status               # CSI를 켠 뒤 실제 채널 확인</code
+      >sudo raspi-config nonint do_wifi_country KR             # 영구 설정, 바로 적용
+sudo iw reg get                                         # 지금 국가 확인
+sudo ~/pi-wifi-sensing/devices/rpi4/csi.py status       # CSI를 켠 뒤 실제 채널 확인</code
     ></pre>
 </ChartCard>

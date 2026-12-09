@@ -1,29 +1,34 @@
 #!/usr/bin/env python3
 """Turn CSI capture on and off on a Raspberry Pi 4 (BCM43455c0).
 
-    sudo devices/rpi4/csi.py on                 # channel and BSSID of the current connection
+    sudo devices/rpi4/csi.py run        # on, the dashboard until Ctrl-C, then off
+    sudo devices/rpi4/csi.py on         # channel and BSSID of the current Wi-Fi connection
     sudo devices/rpi4/csi.py on -c 149/80 -m <BSSID>
     sudo devices/rpi4/csi.py status
     sudo devices/rpi4/csi.py off
-    devices/rpi4/csi.py params -c 149/80 -m <BSSID>    # print the CSI config only
 
 on   copies the nexmon_csi firmware to /run, points firmware_class.path at it
      and reloads brcmfmac, takes wlan0 away from NetworkManager, sends the CSI
      config and monitor mode to the firmware, and reads the channel back.
+     Anything that fails or interrupts it puts the stock firmware back.
 off  reloads brcmfmac with the stock firmware and gives wlan0 back to
-     NetworkManager.
+     NetworkManager. Does nothing when CSI is not on.
+run  on, then csi_motion with the dashboard on port 8550 until it ends (Ctrl-C,
+     the ssh connection drops), then off in any case.
 
 Commands reach the firmware through the brcmfmac vendor command of the stock
 driver ("iw dev wlan0 vendor"), so nothing has to be built on the Pi. Nothing
 is written outside /run and /sys: a reboot also restores everything.
-Python 3 standard library and iw only.
+Python 3 standard library, iw and NetworkManager only.
 """
 
 import argparse
-import base64
+import contextlib
+import fcntl
 import os
 import re
 import shutil
+import signal
 import struct
 import subprocess
 import sys
@@ -32,11 +37,15 @@ import time
 HERE = os.path.dirname(os.path.abspath(__file__))
 ROOT = os.path.dirname(os.path.dirname(HERE))
 FW_DEFAULT = os.path.join(ROOT, "out", "brcmfmac43455-sdio.bin")
+CSI_MOTION = os.path.join(ROOT, "csi_motion", "csi_motion.py")
 FW_NAME = "brcmfmac43455-sdio"
 CSI_FW_VERSION = "7.45.189"          # the firmware nexmon_csi patches
+TESTED_BOARD = "raspberrypi,4-model-b"
 STAGE = "/run/pi-wifi-sensing/fw"    # tmpfs: gone after a reboot
+LOCK = "/run/pi-wifi-sensing.lock"
 FW_PATH_PARAM = "/sys/module/firmware_class/parameters/path"
 IFACE = "wlan0"
+DASHBOARD_PORT = 8550
 
 # brcmfmac vendor command: Broadcom OUI, subcommand 1 (BRCMF_VNDR_CMDS_DCMD)
 BRCM_OUI = "0x001018"
@@ -54,8 +63,14 @@ BW_BITS = {20: 0x1000, 40: 0x1800, 80: 0x2000}
 BLOCKS = {40: (36, 44, 52, 60, 100, 108, 116, 124, 132, 140, 149, 157),
           80: (36, 52, 100, 116, 132, 149)}
 
+SIGNALS = (signal.SIGINT, signal.SIGTERM, signal.SIGHUP)
+
 
 class Fail(Exception):
+    pass
+
+
+class Interrupted(Exception):
     pass
 
 
@@ -149,20 +164,45 @@ def parse_link(link, info):
 
 
 def parse_reg_country(text):
-    m = re.search(r"^country (\w\w):", text, re.M)
-    return m.group(1) if m else "?"
+    """Country of the global regulatory domain in 'iw reg get' output, e.g. 'KR'.
+    The same as csi_motion.parse_reg_country."""
+    in_global = False
+    for line in text.splitlines():
+        s = line.strip()
+        if s == "global":
+            in_global = True
+        elif s.startswith("phy#"):
+            in_global = False
+        elif in_global and s.startswith("country "):
+            return s.split()[1].rstrip(":")
+    return None
+
+
+def parse_ssh_peers(text):
+    """Peer addresses in 'ss -Htn state established ( sport = :22 )' output."""
+    peers = []
+    for line in text.splitlines():
+        cols = line.split()
+        if len(cols) < 4:
+            continue
+        addr = cols[-1].rsplit(":", 1)[0].strip("[]").split("%", 1)[0]
+        if addr.startswith("::ffff:") and "." in addr:
+            addr = addr[7:]
+        peers.append(addr)
+    return peers
+
+
+def parse_route_dev(text):
+    m = re.search(r"\bdev (\S+)", text)
+    return m.group(1) if m else None
 
 
 # ---------------------------------------------------------------- system
 
 def log(msg):
-    print(f"[csi] {msg}", flush=True)
-
-
-def kmsg(msg):
+    # the terminal may be gone when off runs after the ssh connection dropped
     try:
-        with open("/dev/kmsg", "w") as f:
-            f.write(f"pi-wifi-sensing: {msg}\n")
+        print(f"[csi] {msg}", flush=True)
     except OSError:
         pass
 
@@ -193,8 +233,22 @@ def fw_version():
     return get_var("ver", 256).split(b"\0", 1)[0].decode(errors="replace").strip()
 
 
+def current_version():
+    """Firmware version, or None while wlan0 does not exist."""
+    if not os.path.exists(f"/sys/class/net/{IFACE}"):
+        return None
+    try:
+        return fw_version()
+    except Fail:
+        return None
+
+
 def current_chanspec():
     return struct.unpack_from("<H", get_var("chanspec", 4))[0]
+
+
+def country():
+    return parse_reg_country(run([iw(), "reg", "get"], check=False)) or "?"
 
 
 def write_fw_path(value):
@@ -218,8 +272,7 @@ def board_name():
 
 
 def nmcli(*args):
-    if shutil.which("nmcli"):
-        run(["nmcli", *args], check=False)
+    run(["nmcli", *args], check=False)
 
 
 def loaded(module):
@@ -227,23 +280,109 @@ def loaded(module):
         return any(line.split(" ", 1)[0] == module for line in f)
 
 
-def reload_driver():
-    for m in ("brcmfmac_cyw", "brcmfmac_wcc", "brcmfmac_bca", "brcmfmac"):
-        if loaded(m):
-            run(["modprobe", "-r", m])
-    run(["modprobe", "brcmfmac"])
-    for _ in range(40):
+def wait_for_iface(seconds=20):
+    for _ in range(seconds * 2):
         if os.path.exists(f"/sys/class/net/{IFACE}"):
-            break
+            time.sleep(2)                     # let the driver finish attaching
+            return True
         time.sleep(0.5)
-    else:
-        raise Fail(f"{IFACE} did not come back after reloading brcmfmac")
-    time.sleep(2)
+    return False
+
+
+def modprobe(*args):
+    # its own session: a Ctrl-C on the terminal must not reach it
+    r = subprocess.run(["modprobe", *args], capture_output=True, text=True,
+                       start_new_session=True)
+    if r.returncode != 0:
+        raise Fail(f"modprobe {' '.join(args)}: {(r.stderr or r.stdout).strip()}")
+
+
+def reload_driver():
+    """Unload and load brcmfmac. Removing its vendor module while the driver is
+    still attaching to the chip crashes it (kernel oops, Wi-Fi gone until a
+    reboot), so signals wait until this is done, and a probe that is still
+    running is waited for first."""
+    with deferred_signals():
+        if loaded("brcmfmac") and not os.path.exists(f"/sys/class/net/{IFACE}"):
+            wait_for_iface()
+        for m in ("brcmfmac_cyw", "brcmfmac_wcc", "brcmfmac_bca", "brcmfmac"):
+            if loaded(m):
+                modprobe("-r", m)
+        modprobe("brcmfmac")
+        if not wait_for_iface():
+            raise Fail(f"{IFACE} did not come back after reloading brcmfmac")
 
 
 def need_root():
     if os.geteuid() != 0:
         raise Fail("run with sudo")
+
+
+def _interrupt(signum, frame):
+    raise Interrupted(signal.Signals(signum).name)
+
+
+def catch_signals():
+    """Ctrl-C, a dropped ssh connection or a kill become an exception, so the
+    stock firmware is put back."""
+    for s in SIGNALS:
+        signal.signal(s, _interrupt)
+
+
+def ignore_signals():
+    """While restoring: a second Ctrl-C must not leave the Wi-Fi half done."""
+    for s in SIGNALS:
+        signal.signal(s, signal.SIG_IGN)
+
+
+@contextlib.contextmanager
+def deferred_signals():
+    """Signals that arrive inside wait until the end, then interrupt as usual."""
+    old = {s: signal.getsignal(s) for s in SIGNALS}
+    got = []
+    for s in SIGNALS:
+        if old[s] is not signal.SIG_IGN:
+            signal.signal(s, lambda n, f: got.append(n))
+    try:
+        yield
+    finally:
+        for s in SIGNALS:
+            signal.signal(s, old[s])
+    if got and old[got[0]] is _interrupt:
+        raise Interrupted(signal.Signals(got[0]).name)
+
+
+@contextlib.contextmanager
+def locked():
+    fd = os.open(LOCK, os.O_CREAT | os.O_RDWR, 0o600)
+    try:
+        for _ in range(120):
+            try:
+                fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+                break
+            except BlockingIOError:
+                time.sleep(0.5)
+        else:
+            raise Fail("another csi.py is still running")
+        yield
+    finally:
+        os.close(fd)
+
+
+def check_not_on_wlan():
+    """CSI mode takes wlan0 off the network: refuse when this Pi is reached
+    through it (the default route, or an ssh session)."""
+    via = []
+    if parse_route_dev(run(["ip", "-o", "route", "get", "1.1.1.1"], check=False)) == IFACE:
+        via.append("the default route")
+    out = run(["ss", "-Htn", "state", "established", "( sport = :22 )"], check=False)
+    for peer in parse_ssh_peers(out):
+        if parse_route_dev(run(["ip", "-o", "route", "get", peer], check=False)) == IFACE:
+            via.append(f"the ssh session from {peer}")
+    if via:
+        raise Fail(f"{' and '.join(via)} use {IFACE}. CSI mode takes {IFACE} off the "
+                   f"network and this Pi would be cut off: connect it by Ethernet "
+                   f"(or use --force at the Pi's own keyboard)")
 
 
 # ---------------------------------------------------------------- commands
@@ -263,28 +402,99 @@ def stage_firmware(fw):
         shutil.copyfile(fw, os.path.join(d, n))
 
 
-def cmd_on(a):
-    need_root()
+def configure(spec, mac, a):
+    """CSI config and monitor mode, then check the channel the firmware is on."""
+    want = chanspec(spec)
+    run(["ip", "link", "set", IFACE, "up"])       # the CSI config needs the radio up
+    vendor(NEX_CSI_SET, csi_params(spec, [mac] if mac else [], a.core, a.nss), set_=True)
+    vendor(WLC_SET_MONITOR, struct.pack("<i", 1), set_=True)   # no CSI without it
+    time.sleep(0.5)
+    got = current_chanspec()
+    if got != want:
+        raise Fail(f"the firmware is on chanspec 0x{got:04x}, not 0x{want:04x} ({spec}). "
+                   f"Country {country()} may not allow this channel: set the Wi-Fi "
+                   f"country to where you are (sudo raspi-config nonint do_wifi_country KR)")
+
+
+def restore():
+    """Stock firmware and NetworkManager back, every step even if one fails."""
+    errors = []
+    for step in (lambda: write_fw_path(""), reload_driver):
+        try:
+            step()
+        except Exception as e:
+            errors.append(str(e))
+    nmcli("dev", "set", IFACE, "managed", "yes")
+    shutil.rmtree(os.path.dirname(STAGE), ignore_errors=True)
+    reconnect()
+    if errors:
+        raise Fail("restoring: " + "; ".join(errors) + " (a reboot restores everything)")
+
+
+def connected():
+    return f"{IFACE}:connected\n" in run(["nmcli", "-t", "-f", "DEVICE,STATE", "dev"], check=False)
+
+
+def reconnect():
+    """'nmcli dev disconnect' in on also turned autoconnect off: connect again."""
+    # right after a reload NetworkManager needs a few seconds before it can
+    deadline = time.time() + 45
+    while time.time() < deadline:
+        if connected():
+            log(f"{IFACE} connected")
+            return
+        nmcli("--wait", "15", "dev", "connect", IFACE)
+        if not connected():
+            time.sleep(2)
+    log(f"{IFACE} is not connected: sudo nmcli dev connect {IFACE}")
+
+
+def turn_on(a):
     if not os.path.exists(a.fw):
-        raise Fail(f"{a.fw} not found: build it with ./build.sh firmware and copy out/ to the Pi")
+        raise Fail(f"{a.fw} not found: build it with ./run.sh build and copy it with "
+                   f"./run.sh install")
+    if not shutil.which("nmcli"):
+        raise Fail("NetworkManager (nmcli) not found: Raspberry Pi OS Bookworm or later is needed")
+    if board_name() != TESTED_BOARD:
+        log(f"warning: tested on a Raspberry Pi 4 Model B only, this is {board_name() or '?'}")
+    ver = current_version()
+    if ver and CSI_FW_VERSION in ver:
+        if not (a.channel and a.mac):
+            log(f"already on (chanspec 0x{current_chanspec():04x}): give -c and -m to "
+                f"change the channel or source, or turn it off first")
+            return
+        chanspec(a.channel)
+        catch_signals()
+        try:
+            configure(a.channel, a.mac, a)
+        except BaseException:
+            ignore_signals()
+            log("failed, restoring the stock firmware")
+            restore()
+            raise
+        log(f"CSI on: frames from {a.mac} on {a.channel}")
+        return
+
+    if not a.force:
+        check_not_on_wlan()
     spec, mac = a.channel, a.mac
     if not spec or not mac:
         cur_spec, cur_mac = parse_link(run([iw(), "dev", IFACE, "link"], check=False),
                                        run([iw(), "dev", IFACE, "info"], check=False))
         if not cur_spec:
-            raise Fail(f"{IFACE} is not connected: give the channel and BSSID (-c 36/80 -m <BSSID>)")
+            raise Fail(f"{IFACE} is not connected to the access point. Connect it "
+                       f"(sudo nmcli dev wifi connect <SSID> --ask), or give the channel "
+                       f"and BSSID: -c 36/80 -m <BSSID> (nmcli -f SSID,BSSID,CHAN dev wifi)")
         spec, mac = spec or cur_spec, mac or cur_mac
-    params = csi_params(spec, [mac] if mac else [], a.core, a.nss)
-    want = chanspec(spec)
-    country = parse_reg_country(run([iw(), "reg", "get"], check=False))
-    log(f"channel {spec} (0x{want:04x}), source {mac}, country {country}")
-    kmsg(f"csi on {spec}")
+    chanspec(spec)                                 # reject a bad channel before anything changes
+    log(f"channel {spec} (0x{chanspec(spec):04x}), source {mac}, country {country()}")
 
-    stage_firmware(a.fw)
-    write_fw_path(STAGE)
-    nmcli("dev", "disconnect", IFACE)
-    nmcli("dev", "set", IFACE, "managed", "no")
+    catch_signals()
     try:
+        stage_firmware(a.fw)
+        write_fw_path(STAGE)
+        nmcli("dev", "disconnect", IFACE)
+        nmcli("dev", "set", IFACE, "managed", "no")
         reload_driver()
         # the firmware is requested once, while the driver probes
         write_fw_path("")
@@ -293,76 +503,105 @@ def cmd_on(a):
         if CSI_FW_VERSION not in ver:
             raise Fail(f"CSI firmware did not load: {ver}")
         log(f"firmware: {ver}")
-        run(["ip", "link", "set", IFACE, "up"])       # the CSI config needs the radio up
-        vendor(NEX_CSI_SET, params, set_=True)
-        vendor(WLC_SET_MONITOR, struct.pack("<i", 1), set_=True)
-        time.sleep(0.5)
-        got = current_chanspec()
-        if got != want:
-            raise Fail(f"the firmware is on chanspec 0x{got:04x}, not 0x{want:04x} ({spec}). "
-                       f"The regulatory data for country {country} may not allow this channel: "
-                       f"check that the Wi-Fi country is where you are "
-                       f"(sudo raspi-config nonint do_wifi_country <CC>)")
-    except BaseException:
-        log("failed, restoring the stock firmware")
+        configure(spec, mac, a)
+    except BaseException as e:
+        ignore_signals()
+        log(f"{'interrupted' if isinstance(e, Interrupted) else 'failed'}, "
+            f"restoring the stock firmware")
         restore()
         raise
     log(f"CSI on: frames from {mac} on {spec} arrive on {IFACE} as UDP port 5500")
-    log("dashboard: sudo csi_motion/csi_motion.py --iface wlan0")
 
 
-def restore():
-    write_fw_path("")
-    reload_driver()
-    nmcli("dev", "set", IFACE, "managed", "yes")
-    shutil.rmtree(os.path.dirname(STAGE), ignore_errors=True)
-    kmsg("csi off")
-
-
-def cmd_off(a):
-    need_root()
+def turn_off():
+    ignore_signals()
+    ver = current_version()
+    if ver and CSI_FW_VERSION not in ver and not read_fw_path():
+        log(f"already off: {ver}")
+        nmcli("dev", "set", IFACE, "managed", "yes")
+        shutil.rmtree(os.path.dirname(STAGE), ignore_errors=True)
+        reconnect()
+        return
     restore()
     ver = fw_version()
     log(f"firmware: {ver}")
     if CSI_FW_VERSION in ver:
         raise Fail("the CSI firmware is still loaded")
-    if shutil.which("nmcli"):
-        for _ in range(15):
-            out = run(["nmcli", "-t", "-f", "DEVICE,STATE", "dev"], check=False)
-            if f"{IFACE}:connected" in out:
-                log(f"{IFACE} connected again")
-                return
-            nmcli("dev", "connect", IFACE)
-            time.sleep(2)
-        log(f"{IFACE} is not connected yet: nmcli dev connect {IFACE}")
+
+
+def free_dashboard_port():
+    """Stop a csi_motion left over from a session whose connection died."""
+    out = run(["ss", "-Hltnp", f"sport = :{DASHBOARD_PORT}"], check=False)
+    for pid in set(re.findall(r"pid=(\d+)", out)):
+        try:
+            with open(f"/proc/{pid}/cmdline", "rb") as f:
+                cmd = f.read().replace(b"\0", b" ").decode(errors="replace")
+        except OSError:
+            continue
+        if "csi_motion.py" not in cmd:
+            raise Fail(f"port {DASHBOARD_PORT} is in use by: {cmd}")
+        os.kill(int(pid), signal.SIGTERM)
+        log("stopped a csi_motion left from an earlier session")
+        time.sleep(1)
+
+
+def cmd_on(a):
+    need_root()
+    with locked():
+        turn_on(a)
+    log(f"dashboard: sudo {CSI_MOTION} --iface {IFACE}")
+
+
+def cmd_off(a):
+    need_root()
+    with locked():
+        turn_off()
+
+
+def cmd_run(a):
+    need_root()
+    with locked():
+        free_dashboard_port()
+        turn_on(a)
+    p = None
+    try:
+        catch_signals()
+        p = subprocess.Popen([sys.executable, CSI_MOTION, "--iface", IFACE,
+                              "--http", str(DASHBOARD_PORT)])
+        p.wait()
+    except Interrupted:
+        pass
+    finally:
+        ignore_signals()
+        if p and p.poll() is None:            # a dropped connection may reach only us
+            p.terminate()
+            try:
+                p.wait(timeout=5)
+            except subprocess.TimeoutExpired:
+                p.kill()
+        with locked():
+            turn_off()
 
 
 def cmd_status(a):
     need_root()
-    ver = fw_version()
-    print(f"firmware:            {ver}")
-    print(f"csi firmware:        {'yes' if CSI_FW_VERSION in ver else 'no'}")
-    print(f"chanspec:            0x{current_chanspec():04x}")
-    print(f"country:             {parse_reg_country(run([iw(), 'reg', 'get'], check=False))}")
+    ver = current_version()
+    print(f"firmware:            {ver or '(no ' + IFACE + ')'}")
+    print(f"csi:                 {'on' if ver and CSI_FW_VERSION in ver else 'off'}")
+    if ver:
+        print(f"chanspec:            0x{current_chanspec():04x}")
+    print(f"country:             {country()}")
     print(f"firmware_class.path: {read_fw_path() or '(empty)'}")
-
-
-def cmd_params(a):
-    if not a.channel:
-        raise Fail("-c is required")
-    p = csi_params(a.channel, [a.mac] if a.mac else [], a.core, a.nss)
-    print(p.hex())
-    print(base64.b64encode(p).decode())
 
 
 def main(argv=None):
     ap = argparse.ArgumentParser(description=__doc__.split("\n\n")[0])
     sub = ap.add_subparsers(dest="cmd", required=True)
-    for name, fn in (("on", cmd_on), ("off", cmd_off), ("status", cmd_status),
-                     ("params", cmd_params)):
+    for name, fn in (("on", cmd_on), ("run", cmd_run), ("off", cmd_off),
+                     ("status", cmd_status)):
         p = sub.add_parser(name)
         p.set_defaults(fn=fn)
-        if name in ("on", "params"):
+        if name in ("on", "run"):
             p.add_argument("-c", "--channel", help="channel/bandwidth, e.g. 149/80 "
                            "(default: the current connection)")
             p.add_argument("-m", "--mac", help="only frames from this source, usually the "
@@ -370,14 +609,18 @@ def main(argv=None):
             p.add_argument("--core", type=lambda s: int(s, 0), default=1, help="core mask (1)")
             p.add_argument("--nss", type=lambda s: int(s, 0), default=1,
                            help="spatial stream mask (1)")
-        if name == "on":
             p.add_argument("--fw", default=FW_DEFAULT, help="CSI firmware (default: %(default)s)")
+            p.add_argument("--force", action="store_true",
+                           help="go on even if this Pi is reached through wlan0")
     a = ap.parse_args(argv)
     try:
         a.fn(a)
     except (Fail, ValueError) as e:
-        print(f"csi: {e}", file=sys.stderr)
+        log(f"error: {e}")
         return 1
+    except (Interrupted, KeyboardInterrupt):
+        log("interrupted")
+        return 130
     return 0
 
 

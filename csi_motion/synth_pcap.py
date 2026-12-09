@@ -85,6 +85,8 @@ def main():
                     help="motion periods in seconds from the start, a:b,c:d")
     ap.add_argument("--start", type=float, default=None,
                     help="unix time of the first frame (default: now - seconds)")
+    ap.add_argument("--oneoff", type=float, default=0.02,
+                    help="share of frames from \"another antenna\" (default 0.02)")
     ap.add_argument("--seed", type=int, default=1)
     args = ap.parse_args()
 
@@ -104,7 +106,7 @@ def main():
             person_tau = 50e-9 + 2.5e-9 * math.sin(2 * math.pi * 0.6 * t) \
                 + rnd.gauss(0, 0.2e-9)
             person_ph = (person_ph + rnd.uniform(0.3, 0.9)) % (2 * math.pi)
-        oneoff = rnd.random() < 0.02
+        oneoff = rnd.random() < args.oneoff
         ch = other if oneoff else room
         h = ch.response(() if oneoff else [(0.3, person_tau, person_ph)])
         gain = 400 * 10 ** (rnd.gauss(0, 0.5) / 20)            # AGC steps

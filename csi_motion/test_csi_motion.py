@@ -91,6 +91,36 @@ class PipelineTest(unittest.TestCase):
         self.assertGreater(e["peak"], 3)
 
 
+class OneOffRunTest(unittest.TestCase):
+    """Runs of two or three one-off frames are skipped like single ones."""
+
+    @classmethod
+    def setUpClass(cls):
+        cls.tmp = tempfile.TemporaryDirectory()
+        cls.pcap = os.path.join(cls.tmp.name, "synth.pcap")
+        synth(cls.pcap, "--seconds", "90", "--motion", "40:55", "--oneoff", "0.1")
+        cls.proc = run_capture(cls.pcap)
+
+    @classmethod
+    def tearDownClass(cls):
+        cls.tmp.cleanup()
+
+    def test_the_capture_has_runs(self):
+        pstats = cm.Hub().pstats
+        fcs = []
+        for ts, linktype, data in cm.pcap_frames(self.pcap, 0, threading.Event()):
+            f = cm.parse_csi(ts, linktype, data, 5500, pstats)
+            fcs.append(f.fc)
+        runs = sum(1 for i in range(1, len(fcs))
+                   if fcs[i] == fcs[i - 1] == 0x08 and (i < 2 or fcs[i - 2] != 0x08))
+        self.assertGreater(runs, 10)
+
+    def test_detects_the_motion_period_only(self):
+        events = list(self.proc.det.events)
+        self.assertEqual(len(events), 1, events)
+        self.assertAlmostEqual(events[0]["start"] - T0, 40, delta=2)
+
+
 class HistoryTest(unittest.TestCase):
     """Samples and events stored while a capture runs, read back per range."""
 

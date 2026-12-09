@@ -296,6 +296,9 @@ def percentile(sorted_vals, q):
     return sorted_vals[lo] + (sorted_vals[hi] - sorted_vals[lo]) * (k - lo)
 
 
+GATE_RUN = 3    # longest run of one-off frames the outlier gate skips
+
+
 class MotionDetector:
     """Moving variance of the normalized CSI amplitude.
 
@@ -484,7 +487,7 @@ class Processor:
 
     def reset_gate(self):
         """Outlier gate state, per analyzed stream."""
-        self.held = None                        # (frame, x) waiting for its successor
+        self.held = collections.deque()         # (frame, x, class) not judged yet
         self.prev_x = None                      # last frame passed to the detector
         self.steps = collections.deque(maxlen=256)   # distances between those frames
         self.nsteps = 0
@@ -584,24 +587,50 @@ class Processor:
         m = sum(amp) / len(amp)
         if m <= 0:
             return
-        x = [v / m for v in amp]
-        # One frame of delay: a frame is judged once its successor is known.
-        held, self.held = self.held, (f, x)
-        if held is None:
-            return
-        f, x = held
-        p, nxt = self.prev_x, self.held[1]
-        if p is not None:
-            a = mean_abs_diff(x, p)
-            if self.step_med is not None:
-                b = mean_abs_diff(x, nxt)
-                if min(a, b) > 4 * self.step_med and min(a, b) > 3 * mean_abs_diff(p, nxt):
-                    # Far from both neighbours while they agree with each other: a
-                    # one-off frame (another antenna or rate setting), not a change of
-                    # the channel. Left in, it would lift the variance for a whole window.
-                    self.outliers += 1
-                    return
-            self.steps.append(a)
+        self.held.append((f, [v / m for v in amp], sc))
+        self.gate()
+
+    def gate(self):
+        """Passes the held frames on to the detector once they can be judged.
+
+        A run of up to GATE_RUN frames that is far from the frames on both sides,
+        while those agree with each other, is a one-off (another antenna or rate
+        setting), not a change of the channel. Left in, even a single one would
+        lift the variance for a whole window. A frame is judged once a later frame
+        is back near the last frame passed on, or once GATE_RUN later frames are
+        known, so frames are delayed by up to GATE_RUN frames."""
+        q = self.held
+        while q:
+            p = self.prev_x
+            if p is None or self.step_med is None:
+                step = None if p is None else mean_abs_diff(q[0][1], p)
+                self.accept(*q.popleft(), step)
+                continue
+            lim = 4 * self.step_med
+            a = mean_abs_diff(q[0][1], p)
+            if a <= lim:
+                self.accept(*q.popleft(), a)
+                continue
+            back = next((j for j in range(1, len(q)) if mean_abs_diff(q[j][1], p) <= lim), None)
+            if back is None:
+                if len(q) <= GATE_RUN:
+                    return                      # wait for the frames after it
+                self.accept(*q.popleft(), a)    # it stayed: the channel changed
+                continue
+            nxt = q[back][1]
+            far = max(lim, 3 * mean_abs_diff(p, nxt))
+            if all(min(mean_abs_diff(q[i][1], p), mean_abs_diff(q[i][1], nxt)) > far
+                   for i in range(back)):
+                for _ in range(back):
+                    q.popleft()
+                self.outliers += back
+            else:
+                self.accept(*q.popleft(), a)
+
+    def accept(self, f, x, sc, step):
+        """One frame for the detector; step is its distance to the previous one."""
+        if step is not None:
+            self.steps.append(step)
             self.nsteps += 1
             if self.nsteps >= 32 and self.nsteps % 16 == 0:
                 self.step_med = statistics.median(self.steps)

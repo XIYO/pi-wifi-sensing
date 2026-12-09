@@ -19,7 +19,7 @@ Pi의 실제 데이터를 보려면 SSH 터널로 Pi의 8550 포트를 로컬 85
 | 명령           | 하는 일                                        |
 | -------------- | ---------------------------------------------- |
 | `vp dev`       | 개발 서버                                      |
-| `vp build`     | `../out/web`에 빌드 (`../setup.sh web`과 같다) |
+| `vp build`     | `../out/web`에 빌드 (`../build.sh web`과 같다) |
 | `vp test`      | Vitest 단위 테스트 (`src/**/*.test.ts`)        |
 | `vp check`     | 포맷, 린트, 타입 검사                          |
 | `vp run check` | `vp check`와 `svelte-check`                    |

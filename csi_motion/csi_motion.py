@@ -6,7 +6,7 @@ the bcm43455c0 and bcm4339) live from a network interface or from a pcap file
 or stream, detects motion from the variation of the CSI amplitude and serves a
 web dashboard (Server-Sent Events) and/or prints one status line per second.
 Python 3 standard library only. The dashboard is the build of ../web
-(../setup.sh web), served from ../out/web.
+(../build.sh web), served from ../out/web.
 
   sudo ./csi_motion.py --iface wlan0                 # dashboard on 127.0.0.1:8550
   sudo ./csi_motion.py --iface wlan0 --text --http 0 # status lines only
@@ -41,7 +41,7 @@ INT16_CHIPS = {1, 101}          # chips sending int16 real/imaginary pairs
 ETH_P_IP = 0x0800
 LINKTYPE_ETHERNET, LINKTYPE_LINUX_SLL, LINKTYPE_LINUX_SLL2 = 1, 113, 276
 HERE = os.path.dirname(os.path.abspath(__file__))
-WEB_DEFAULT = os.path.join(os.path.dirname(HERE), "out", "web")   # ../setup.sh web
+WEB_DEFAULT = os.path.join(os.path.dirname(HERE), "out", "web")   # ../build.sh web
 DB_DEFAULT = os.path.join(os.path.dirname(HERE), "data", "csi.db")
 
 
@@ -916,7 +916,7 @@ CSP = ("default-src 'none'; script-src 'self'; style-src 'self'; "
 NOT_BUILT = """<!doctype html>
 <html lang="ko"><meta charset="utf-8"><title>csi_motion</title>
 <h1>대시보드가 아직 빌드되지 않았다</h1>
-<p>저장소 루트에서 <code>./setup.sh web</code>을 실행하거나, 다른 컴퓨터에서 빌드한
+<p>저장소 루트에서 <code>./build.sh web</code>을 실행하거나, 다른 컴퓨터에서 빌드한
 <code>out/web</code>을 복사한다. 데이터 스트림은 <a href="events">/events</a>에서 계속 나온다.</p>
 <p>찾은 위치: <code>%s</code></p>
 """
@@ -1076,7 +1076,7 @@ def build_parser():
                     help="dashboard address (default 127.0.0.1, use an SSH tunnel)")
     ap.add_argument("--web", default=WEB_DEFAULT,
                     help="directory of the built dashboard (default: out/web of the "
-                         "repository, see ../setup.sh web)")
+                         "repository, see ../build.sh web)")
     ap.add_argument("--text", action="store_true", help="print one status line per second")
     ap.add_argument("--class", dest="cls", default="auto",
                     help="stream class to analyze, e.g. '20 MHz @ ch36' (default: auto, "

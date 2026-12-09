@@ -7,14 +7,14 @@ CSI 진폭이 얼마나 변하는지로 움직임을 감지하고, 웹 대시보
 다른 곳이든 따로 설치할 것은 없다.
 
 bcm43455c0 (Raspberry Pi 3B+/4/5)과 bcm4339의 int16 CSI 형식을 해석한다.
-커널 6.18의 라즈베리파이 4에서 테스트했다 ([../scripts](../scripts) 참고).
+라즈베리파이 4(커널 6.18, 순정 드라이버)에서 테스트했다 ([../devices/rpi4](../devices/rpi4) 참고).
 
 ![dashboard](../docs/dashboard.png)
 
 ## 사용법
 
-먼저 CSI 추출을 시작한다 (`makecsiparams` + `nexutil -s500 ...`, 또는
-[../scripts/csi-start.sh](../scripts/csi-start.sh)). 그다음 라즈베리파이에서:
+먼저 CSI 추출을 시작한다 (라즈베리파이 4는 `sudo ../devices/rpi4/csi.py on`). 그다음
+라즈베리파이에서:
 
 ```bash
 sudo ./csi_motion.py --iface wlan0                  # dashboard on 127.0.0.1:8550
@@ -22,7 +22,7 @@ sudo ./csi_motion.py --iface wlan0 --text --http 0  # status lines only
 ```
 
 대시보드 화면은 [../web](../web)의 Svelte 앱을 빌드한 것이다. 저장소 루트에서
-`./setup.sh web`으로 `out/web`에 빌드하면 `csi_motion.py`가 그 디렉터리를
+`./build.sh web`으로 `out/web`에 빌드하면 `csi_motion.py`가 그 디렉터리를
 서빙한다. 다른 곳에 두었다면 `--web`으로 지정한다. 빌드가 없어도 `/events`
 스트림과 `--text` 출력은 그대로 동작한다.
 
@@ -94,7 +94,9 @@ sudo iw reg set KR                            # 재부팅 전까지만
 iw reg get                                    # 확인
 ```
 
-CSI를 설정한 뒤에는 `nexutil -k`로 칩이 요청한 채널에 실제로 있는지 확인한다.
+라즈베리파이 4의 `csi.py on`은 CSI를 켠 뒤 채널을 다시 읽는다. 요청한 채널이 아니면
+순정으로 되돌리고 국가를 확인하라고 알려 준다. 켜 둔 상태에서는 `sudo csi.py status`로
+확인한다.
 
 ## 분석 내용
 

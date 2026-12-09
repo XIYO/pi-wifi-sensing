@@ -22,6 +22,6 @@
       >sudo raspi-config nonint do_wifi_country KR   # 영구 설정, 부팅 옵션에 기록
 sudo iw reg set KR                            # 재부팅 전까지만
 iw reg get                                    # 지금 국가 확인
-nexutil -k                                    # CSI 설정 뒤 실제 채널 확인</code
+sudo devices/rpi4/csi.py status               # CSI를 켠 뒤 실제 채널 확인</code
     ></pre>
 </ChartCard>

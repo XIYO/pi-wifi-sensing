@@ -1,8 +1,0 @@
-[submodule "nexmon"]
-	path = nexmon
-	url = https://github.com/XIYO/nexmon.git
-	branch = master
-	shallow = true
-[submodule "nexmon_csi"]
-	path = nexmon_csi
-	url = https://github.com/seemoo-lab/nexmon_csi.git

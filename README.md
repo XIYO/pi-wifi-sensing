@@ -119,6 +119,8 @@ ssh -t -L 8550:127.0.0.1:8550 pi \
 
 - 대시보드 없이 상태만 보려면 `--text --http 0`을 붙인다.
 - 빌드한 대시보드를 다른 곳에 두었다면 `--web <디렉터리>`로 지정한다.
+- 초당 상태와 움직임 이벤트는 Pi의 `pi-wifi-sensing/data/csi.db`(SQLite)에 30일
+  동안 쌓인다. 끄려면 `--no-db`, 보관 기간은 `--keep-days`.
 - Tailscale 같은 사설망에서 바로 보려면 `--bind <Pi의 사설망 주소>`로 띄운다.
 - 수집한 패킷을 저장하려면 `--record csi.pcap`, 나중에 다시 보려면 `--pcap csi.pcap`.
 
@@ -129,6 +131,7 @@ ssh -t -L 8550:127.0.0.1:8550 pi \
 - 서브캐리어 진폭과 위상: 최신 프레임과 10초 평균
 - 진폭 편차 히트맵: 프레임별 진폭 변화
 - 움직임 이벤트와 수신 스트림 표
+- 기록 화면(헤더의 `기록`): 1시간~7일 동안의 점수 추이와 움직임 이벤트
 
 옵션과 분석 방식은 [csi_motion/README.md](csi_motion/README.md)에 있다. Pi
 스크립트의 세부 동작은 [scripts/README.md](scripts/README.md)에 있다.

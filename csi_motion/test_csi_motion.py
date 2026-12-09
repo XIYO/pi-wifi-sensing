@@ -18,11 +18,11 @@ def synth(path, *args):
                     "--start", str(T0), *args], check=True, stdout=subprocess.DEVNULL)
 
 
-def run_capture(path, *extra):
+def run_capture(path, *extra, store=None):
     args = cm.build_parser().parse_args(["--pcap", path, "--http", "0", *extra])
     args.source_label = "test"
     hub = cm.Hub()
-    proc = cm.Processor(args, hub)
+    proc = cm.Processor(args, hub, store)
     for ts, linktype, data in cm.pcap_frames(path, 0, threading.Event()):
         f = cm.parse_csi(ts, linktype, data, args.csi_port, hub.pstats)
         if f is not None:
@@ -89,6 +89,65 @@ class PipelineTest(unittest.TestCase):
         self.assertAlmostEqual(e["start"] - T0, 40, delta=2)
         self.assertAlmostEqual(e["end"] - T0, 56, delta=3)
         self.assertGreater(e["peak"], 3)
+
+
+class HistoryTest(unittest.TestCase):
+    """Samples and events stored while a capture runs, read back per range."""
+
+    @classmethod
+    def setUpClass(cls):
+        cls.tmp = tempfile.TemporaryDirectory()
+        cls.pcap = os.path.join(cls.tmp.name, "synth.pcap")
+        cls.db = os.path.join(cls.tmp.name, "data", "csi.db")
+        synth(cls.pcap, "--seconds", "120", "--motion", "40:55")
+        store = cm.Store(cls.db)
+        cls.proc = run_capture(cls.pcap, store=store)
+        cls.proc.finish_event()
+        store.close()
+
+    @classmethod
+    def tearDownClass(cls):
+        cls.tmp.cleanup()
+
+    def test_one_sample_per_second(self):
+        h = cm.query_history(self.db, {"range": ["120"], "points": ["120"]}, 2.0)
+        self.assertEqual(h["step"], 1)
+        self.assertAlmostEqual(h["summary"]["samples"], 120, delta=3)
+        self.assertAlmostEqual(h["first"] - T0, 0, delta=1.5)
+
+    def test_motion_in_the_samples_and_events(self):
+        h = cm.query_history(self.db, {"range": ["120"], "points": ["120"]}, 2.0)
+        moving = [b - T0 for b, _a, _m, frac, *_ in h["points"] if frac]
+        self.assertTrue(moving)
+        self.assertGreaterEqual(min(moving), 39)
+        self.assertLessEqual(max(moving), 59)
+        self.assertEqual(h["summary"]["events"], 1)
+        self.assertAlmostEqual(h["summary"]["motion_seconds"], 15.5, delta=3)
+        e = h["events"][0]
+        self.assertEqual(e["stream"], "20 MHz (36/20)")
+        self.assertFalse(e["ongoing"])
+
+    def test_buckets_cover_the_range(self):
+        h = cm.query_history(self.db, {"range": ["3600"]}, 2.0)
+        self.assertEqual(h["step"], 6)
+        self.assertLessEqual(len(h["points"]), 21)
+        self.assertAlmostEqual(h["summary"]["coverage"], 120 / 3600, delta=0.002)
+
+    def test_running_event_counts(self):
+        last = cm.query_history(self.db, {}, 2.0)["last"]
+        live = {"start": last - 5, "end": last, "peak": 4.0, "stream": "x"}
+        h = cm.query_history(self.db, {"range": ["120"]}, 2.0, live)
+        self.assertTrue(h["events"][0]["ongoing"])
+        self.assertEqual(h["summary"]["events"], 2)
+
+    def test_old_rows_are_deleted(self):
+        db = os.path.join(self.tmp.name, "keep.db")
+        s = cm.Store(db, keep_days=60 / 86400)
+        for t in range(0, 4000):
+            s.add_sample(T0 + t, 1.0, 0.01, 0.01, -55, 35, 35, cm.Store.STILL)
+        s.close()
+        first = cm.query_history(db, {}, 2.0)["first"]
+        self.assertGreaterEqual(first - T0, 3600 - 60)
 
 
 if __name__ == "__main__":

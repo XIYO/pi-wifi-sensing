@@ -24,13 +24,14 @@ import os
 import posixpath
 import queue
 import socket
+import sqlite3
 import statistics
 import struct
 import sys
 import threading
 import time
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
-from urllib.parse import unquote
+from urllib.parse import parse_qs, unquote
 
 CSI_MAGIC = 0x1111
 CHIPS = {1: "bcm4339", 3: "bcm4358", 101: "bcm43455c0", 106: "bcm4366c0"}
@@ -39,6 +40,7 @@ ETH_P_IP = 0x0800
 LINKTYPE_ETHERNET, LINKTYPE_LINUX_SLL, LINKTYPE_LINUX_SLL2 = 1, 113, 276
 HERE = os.path.dirname(os.path.abspath(__file__))
 WEB_DEFAULT = os.path.join(os.path.dirname(HERE), "out", "web")   # ../setup.sh web
+DB_DEFAULT = os.path.join(os.path.dirname(HERE), "data", "csi.db")
 
 
 # --------------------------------------------------------------------------
@@ -73,7 +75,14 @@ def _read_exact(f, n):
 def pcap_frames(path, speed, stop):
     """pcap (not pcapng) from a file or '-' (stdin). Files are replayed at
     'speed' x real time (0 = as fast as possible); stdin is consumed live."""
-    f = sys.stdin.buffer if path == "-" else open(path, "rb")
+    if path == "-":
+        yield from _pcap_records(sys.stdin.buffer, path, speed, stop)
+    else:
+        with open(path, "rb") as f:
+            yield from _pcap_records(f, path, speed, stop)
+
+
+def _pcap_records(f, path, speed, stop):
     hdr = _read_exact(f, 24)
     if hdr is None:
         return
@@ -301,7 +310,8 @@ class MotionDetector:
     """
 
     def __init__(self, ntones, window, threshold, calib, base_window, quantile=0.2,
-                 min_frames=5, hold=1.0, mean_tau=10.0, min_on=0.5):
+                 min_frames=5, hold=1.0, mean_tau=10.0, min_on=0.5, on_event=None):
+        self.on_event = on_event               # called with each finished event
         self.nt, self.window, self.threshold = ntones, window, threshold
         self.calib, self.base_window, self.quantile = calib, base_window, quantile
         self.min_frames, self.hold, self.mean_tau = min_frames, hold, mean_tau
@@ -404,6 +414,8 @@ class MotionDetector:
                     self.motion = False
                     self.event["end"] = ts
                     self.events.append(self.event)
+                    if self.on_event:
+                        self.on_event(self.event)
                     self.event = None
             if self.event:
                 self.event["end"] = ts
@@ -446,8 +458,8 @@ def residual_phase(sc, re, im, idx):
 # processing pipeline
 
 class Processor:
-    def __init__(self, args, hub):
-        self.args, self.hub = args, hub
+    def __init__(self, args, hub, store=None):
+        self.args, self.hub, self.store = args, hub, store
         self.classes = {}
         self.recent = collections.deque()       # (ts, key), last 10 s
         self.counts = collections.Counter()
@@ -499,10 +511,12 @@ class Processor:
             if self.selected is None or cur < 0.5 * top_n:
                 want = self.classes[top_key]
         if want is not None and want is not self.selected:
+            self.finish_event()
             self.selected = want
             a = self.args
             self.det = MotionDetector(len(want.idx), a.window, a.threshold, a.calib,
-                                      a.base_window, min_on=a.min_duration)
+                                      a.base_window, min_on=a.min_duration,
+                                      on_event=self.event_ended)
             self.reset_gate()
             self.hub.publish("meta", dict(want.info(), window=a.window,
                                           threshold=a.threshold, calib=a.calib))
@@ -538,10 +552,30 @@ class Processor:
         if not self.history or ts - self.history[-1][0] >= 1.0:
             d = self.det
             self.history.append((ts, d.ratio if d else None, bool(d and d.motion)))
+            if self.store:
+                state = (Store.CALIBRATING if d is None or d.calibrating
+                         else Store.MOTION if d.motion else Store.STILL)
+                self.store.add_sample(ts, d.ratio if d else None, d.score if d else None,
+                                      d.base if d else None, self.mean_rssi(),
+                                      len(self.sec_frames), len(self.sec_sel), state)
         wall = time.monotonic()
         if wall - self.last_stats >= 1.0:
             self.last_stats = wall
             self.hub.publish("stats", self.stats())
+
+    def mean_rssi(self):
+        return round(sum(self.rssi) / len(self.rssi), 1) if self.rssi else None
+
+    def event_ended(self, e):
+        if self.store:
+            self.store.add_event(e, self.selected.label if self.selected else None)
+
+    def finish_event(self):
+        """Ends a running motion event, when the stream changes or at exit."""
+        d = self.det
+        if d and d.event:
+            self.event_ended(dict(d.event))
+            d.event = None
 
     def process_selected(self, f, sc):
         self.sec_sel.append(f.ts)
@@ -598,7 +632,7 @@ class Processor:
         return {
             "t": round(self.now, 3), "pps": len(self.sec_frames), "pps_sel": len(self.sec_sel),
             "total": self.total,
-            "rssi": round(sum(self.rssi) / len(self.rssi), 1) if self.rssi else None,
+            "rssi": self.mean_rssi(),
             "classes": [{"label": c.label, "mac": ":".join("%02x" % b for b in c.mac),
                          "pps": round(n / 10.0, 1), "selected": c is self.selected}
                         for n, c in classes[:6]],
@@ -615,7 +649,138 @@ class Processor:
             "parse": {"csi": self.hub.pstats.ok, "other": self.hub.pstats.not_csi,
                       "unsupported": self.hub.pstats.unsupported},
             "source": self.args.source_label,
+            "history_db": self.store is not None,
         }
+
+
+# --------------------------------------------------------------------------
+# history (SQLite)
+
+class Store:
+    """Per-second samples and motion events in SQLite, for the history view.
+
+    Only the capture thread writes. Rows are buffered and committed every few
+    seconds of data time to spare the SD card; samples and events older than
+    keep_days are deleted once an hour.
+    """
+
+    CALIBRATING, STILL, MOTION = 0, 1, 2
+    SCHEMA = """
+        CREATE TABLE IF NOT EXISTS samples (
+            t INTEGER PRIMARY KEY,      -- unix seconds
+            ratio REAL,
+            score REAL,
+            base REAL,
+            rssi REAL,
+            pps INTEGER NOT NULL,       -- CSI frames in the second before t
+            pps_sel INTEGER NOT NULL,   -- of those, in the analyzed stream
+            state INTEGER NOT NULL      -- 0 calibrating, 1 still, 2 motion
+        ) WITHOUT ROWID;
+        CREATE TABLE IF NOT EXISTS events (
+            start REAL PRIMARY KEY,
+            end REAL NOT NULL,
+            peak REAL NOT NULL,
+            stream TEXT
+        ) WITHOUT ROWID;
+    """
+
+    def __init__(self, path, keep_days=30.0, flush_every=5.0):
+        os.makedirs(os.path.dirname(os.path.abspath(path)), exist_ok=True)
+        self.path = path
+        self.keep = keep_days * 86400.0
+        self.flush_every = flush_every
+        self.db = sqlite3.connect(path)
+        self.db.execute("PRAGMA journal_mode=WAL")
+        self.db.execute("PRAGMA synchronous=NORMAL")
+        self.db.executescript(self.SCHEMA)
+        self.samples, self.events = [], []
+        self.next_flush = self.next_prune = 0.0
+
+    def add_sample(self, t, ratio, score, base, rssi, pps, pps_sel, state):
+        self.samples.append((int(t), ratio, score, base, rssi, pps, pps_sel, state))
+        if t >= self.next_flush:
+            self.flush(t)
+
+    def add_event(self, e, stream):
+        self.events.append((round(e["start"], 3), round(e["end"], 3), round(e["peak"], 3),
+                            stream))
+        self.flush(e["end"])
+
+    def flush(self, t=None):
+        with self.db:
+            self.db.executemany("INSERT OR REPLACE INTO samples VALUES (?,?,?,?,?,?,?,?)",
+                                self.samples)
+            self.db.executemany("INSERT OR REPLACE INTO events VALUES (?,?,?,?)", self.events)
+            if t is not None and t >= self.next_prune:
+                self.next_prune = t + 3600
+                self.db.execute("DELETE FROM samples WHERE t < ?", (int(t - self.keep),))
+                self.db.execute("DELETE FROM events WHERE end < ?", (t - self.keep,))
+        self.samples.clear()
+        self.events.clear()
+        if t is not None:
+            self.next_flush = t + self.flush_every
+
+    def close(self):
+        self.flush()
+        self.db.close()
+
+
+def query_history(path, params, threshold, live_event=None):
+    """The history view's data for a time range.
+
+    params (query string, all optional): until (unix seconds, default: the
+    last sample), range (seconds, default 3600) or since, points (buckets,
+    default 600). Samples are averaged per bucket; events overlapping the range
+    come newest first, with the running event of live_event.
+    """
+    def num(name, default):
+        try:
+            return float(params[name][0])
+        except (KeyError, IndexError, ValueError):
+            return default
+
+    con = sqlite3.connect(path, timeout=5)
+    try:
+        con.execute("PRAGMA query_only=1")
+        first, last = con.execute("SELECT min(t), max(t) FROM samples").fetchone()
+        until = num("until", (last + 1) if last is not None else time.time())
+        since = num("since", until - max(60.0, num("range", 3600.0)))
+        span = max(1.0, until - since)
+        points = int(min(2000, max(10, num("points", 600))))
+        step = max(1, int(math.ceil(span / points)))
+        lo, hi = int(math.floor(since)), int(math.ceil(until))
+        rows = con.execute(
+            "SELECT (t / ?) * ? AS b, avg(ratio), max(ratio), avg(state = 2), avg(pps),"
+            " avg(rssi), count(*) FROM samples WHERE t >= ? AND t < ?"
+            " GROUP BY b ORDER BY b", (step, step, lo, hi)).fetchall()
+        events = con.execute(
+            "SELECT start, end, peak, stream FROM events WHERE end >= ? AND start < ?"
+            " ORDER BY start DESC LIMIT 500", (since, until)).fetchall()
+        n_events, motion_s = con.execute(
+            "SELECT count(*), coalesce(sum(min(end, ?) - max(start, ?)), 0) FROM events"
+            " WHERE end >= ? AND start < ?", (until, since, since, until)).fetchone()
+    finally:
+        con.close()
+    out_events = [{"start": s, "end": e, "peak": p, "stream": st, "ongoing": False}
+                  for s, e, p, st in events]
+    if live_event and live_event["end"] >= since and live_event["start"] < until:
+        e = live_event
+        out_events.insert(0, {"start": round(e["start"], 3), "end": round(e["end"], 3),
+                              "peak": round(e["peak"], 3), "stream": e.get("stream"),
+                              "ongoing": True})
+        n_events += 1
+        motion_s += min(e["end"], until) - max(e["start"], since)
+    r3 = lambda v: None if v is None else round(v, 3)   # noqa: E731
+    return {
+        "since": since, "until": until, "step": step, "first": first, "last": last,
+        "threshold": threshold,
+        # [bucket start, mean ratio, max ratio, motion fraction, mean pps, mean rssi, samples]
+        "points": [[b, r3(a), r3(m), r3(f), r3(p), r3(r), n] for b, a, m, f, p, r, n in rows],
+        "events": out_events,
+        "summary": {"events": n_events, "motion_seconds": round(motion_s, 1),
+                    "samples": sum(r[6] for r in rows),
+                    "coverage": round(sum(r[6] for r in rows) / span, 4)},
+    }
 
 
 # --------------------------------------------------------------------------
@@ -689,7 +854,7 @@ def static_file(root, url_path):
     return full if os.path.isfile(full) else None
 
 
-def make_handler(hub, stop, web_root):
+def make_handler(hub, stop, web_root, history=None):
     class Handler(BaseHTTPRequestHandler):
         server_version = "csi_motion"
         protocol_version = "HTTP/1.1"
@@ -720,6 +885,8 @@ def make_handler(hub, stop, web_root):
             path = self.path.split("?", 1)[0]
             if path == "/events":
                 return self.events()
+            if path == "/api/history":
+                return self.history()
             if path == "/favicon.ico":
                 self._headers(204, "text/plain; charset=utf-8", 0)
                 return
@@ -739,6 +906,18 @@ def make_handler(hub, stop, web_root):
             body = b"not found\n"
             self._headers(404, "text/plain; charset=utf-8", len(body))
             self.wfile.write(body)
+
+        def history(self):
+            if history is None:
+                body = b'{"error": "history is off (--db)"}'
+                return self._send(404, "application/json", body)
+            try:
+                data = history(parse_qs(self.path.partition("?")[2]))
+            except sqlite3.Error as e:
+                body = json.dumps({"error": str(e)}).encode()
+                return self._send(503, "application/json", body)
+            self._send(200, "application/json",
+                       json.dumps(data, separators=(",", ":")).encode())
 
         def events(self):
             self.send_response(200)
@@ -842,6 +1021,11 @@ def build_parser():
     ap.add_argument("--ui-rate", type=float, default=20.0,
                     help="max frames per second sent to the dashboard (default 20)")
     ap.add_argument("--record", help="also write the CSI packets to this pcap file")
+    ap.add_argument("--db", help="SQLite file for the history view (default with --iface: "
+                                 "data/csi.db of the repository; with --pcap: off)")
+    ap.add_argument("--no-db", action="store_true", help="do not store the history")
+    ap.add_argument("--keep-days", type=positive, default=30.0,
+                    help="days of history to keep (default 30)")
     return ap
 
 
@@ -850,12 +1034,26 @@ def main():
     args.source_label = ("live " + args.iface) if args.iface else \
         ("stdin" if args.pcap == "-" else os.path.basename(args.pcap))
 
+    if args.no_db:
+        args.db = None
+    elif args.db is None and args.iface:
+        args.db = DB_DEFAULT
     stop = threading.Event()
     hub = Hub()
-    proc = Processor(args, hub)
+    store = Store(args.db, args.keep_days) if args.db else None
+    proc = Processor(args, hub, store)
+    history = None
+    if store:
+        print("history: %s" % args.db, file=sys.stderr)
+
+        def history(params):
+            d = proc.det
+            live = dict(d.event, stream=proc.selected.label) if d and d.event else None
+            return query_history(args.db, params, args.threshold, live)
     httpd = None
     if args.http:
-        httpd = ThreadingHTTPServer((args.bind, args.http), make_handler(hub, stop, args.web))
+        httpd = ThreadingHTTPServer((args.bind, args.http),
+                                    make_handler(hub, stop, args.web, history))
         httpd.daemon_threads = True
         threading.Thread(target=httpd.serve_forever, daemon=True).start()
         print("dashboard: http://%s:%d/" % (args.bind, args.http), file=sys.stderr)
@@ -877,6 +1075,9 @@ def main():
             if args.text and f.ts >= next_text:
                 next_text = f.ts + 1.0
                 print(text_line(proc), flush=True)
+        if store:
+            proc.finish_event()
+            store.flush()
         if hub.pstats.unsupported and not hub.pstats.ok:
             print("no usable CSI: chip %s sends a format this tool does not decode"
                   % CHIPS.get(hub.pstats.unsupported_chip, hub.pstats.unsupported_chip),
@@ -891,6 +1092,9 @@ def main():
         stop.set()
         if rec:
             rec.close()
+        if store:
+            proc.finish_event()
+            store.close()
         if httpd:
             httpd.shutdown()
 

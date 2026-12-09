@@ -49,6 +49,8 @@ export interface Stats {
   history: [number, number | null, boolean][];
   parse: { csi: number; other: number; unsupported: number };
   source: string;
+  /** samples and events are stored for /api/history */
+  history_db: boolean;
 }
 
 export interface Frame {
@@ -67,6 +69,36 @@ export interface Frame {
   ratio: number | null;
   motion: boolean;
   calibrating: boolean;
+}
+
+/** [bucket start, mean ratio, max ratio, motion fraction, mean pps, mean rssi, samples] */
+export type HistoryPoint = [
+  number,
+  number | null,
+  number | null,
+  number | null,
+  number | null,
+  number | null,
+  number,
+];
+
+export interface HistoryEvent extends MotionEvent {
+  stream: string | null;
+}
+
+/** /api/history */
+export interface History {
+  since: number;
+  until: number;
+  /** seconds per bucket */
+  step: number;
+  /** first and last stored sample */
+  first: number | null;
+  last: number | null;
+  threshold: number;
+  points: HistoryPoint[];
+  events: HistoryEvent[];
+  summary: { events: number; motion_seconds: number; samples: number; coverage: number };
 }
 
 export interface MotionPoint {

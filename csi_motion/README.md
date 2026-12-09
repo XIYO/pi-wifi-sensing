@@ -26,6 +26,10 @@ sudo ./csi_motion.py --iface wlan0 --text --http 0  # status lines only
 서빙한다. 다른 곳에 두었다면 `--web`으로 지정한다. 빌드가 없어도 `/events`
 스트림과 `--text` 출력은 그대로 동작한다.
 
+`--iface`로 실행하면 초당 한 번의 상태와 끝난 움직임 이벤트를 저장소의
+`data/csi.db`(SQLite)에 저장하고, 대시보드의 기록 화면에서 지난 기간을 본다.
+자세한 내용은 [기록 저장](#기록-저장)에 있다.
+
 대시보드는 `127.0.0.1`에서만 수신한다. 다른 컴퓨터에서 보려면 SSH 터널을 통해
 도구를 실행하고 http://localhost:8550/ 을 연다. 다음 명령 하나로 둘 다 시작하고,
 Ctrl-C로 둘 다 멈춘다:
@@ -53,6 +57,9 @@ sudo ./csi_motion.py --iface wlan0 --record csi.pcap   # analyze and keep the pa
 - **서브캐리어 위상:** 선형 성분(타이밍 오프셋과 공통 위상)을 제거한 최신 프레임.
 - **시간에 따른 진폭 편차:** 히트맵. 각 행이 한 프레임이고 최신이 맨 위다. 진폭에서 10초 평균을 뺀 값을 −3 dB(파랑)부터 +3 dB(빨강)까지 표시한다.
 - **움직임 이벤트와 스트림:** 표 두 개.
+- **기록 화면:** 헤더의 `실시간`/`기록` 전환에서 연다 (주소 `#history`). 1시간, 6시간,
+  24시간, 7일 중 기간을 골라 점수 비율의 평균과 최대값을 구간별로 묶어 보여 주고,
+  움직임이 있던 구간을 음영으로, 이벤트를 표로 보여 준다. 30초마다 새로 고친다.
 
 모든 차트에는 포인터나 화살표 키를 따라가는 툴팁이 있다. 차트는 표 보기도
 제공한다. 페이지는 시스템의 라이트/다크 설정을 따른다. 브라우저는 다른 호스트에서
@@ -130,6 +137,38 @@ sudo ./csi_motion.py --iface wlan0 --record csi.pcap   # analyze and keep the pa
 **부하.** 라즈베리파이 4에서 초당 약 35프레임, 대시보드 하나가 연결된 상태로 코어
 하나의 약 5%와 메모리 21 MB를 사용한다.
 
+## 기록 저장
+
+Python 표준 라이브러리의 `sqlite3`로 저장하므로 따로 설치할 것은 없다.
+
+- `samples` 테이블: 초당 한 행. 점수 비율, 점수, 기준선, 평균 RSSI, 초당 CSI 프레임 수
+  (전체와 분석 중인 스트림), 상태(보정 중, 정지, 움직임).
+- `events` 테이블: 끝난 움직임 이벤트마다 한 행. 시작, 끝, 최고 비율, 스트림.
+- 쓰기는 5초치씩 모아서 한다 (WAL, `synchronous=NORMAL`). SD 카드 쓰기를 줄이기
+  위해서이고, 전원이 갑자기 꺼지면 마지막 몇 초를 잃을 수 있다.
+- `--keep-days`(기본 30일)보다 오래된 행은 한 시간에 한 번 지운다. 30일이면 약 260만
+  행, 150 MB 안팎이다 (합성 데이터로 잰 값은 행당 약 60바이트).
+
+기본 위치는 `--iface`일 때 저장소의 `data/csi.db`이고, `--pcap` 재생은 `--db`를
+줘야 저장한다. 재생한 캡처의 시각은 기록 시각 그대로다. `--no-db`는 저장을 끈다.
+
+기록은 `GET /api/history`로 읽는다. 쿼리 매개변수:
+
+| 매개변수 | 기본값 | 의미 |
+|---|---|---|
+| `until` | 마지막 샘플 + 1 | 기간의 끝, unix 초 |
+| `range` 또는 `since` | 3600 | 기간 길이(초), 또는 기간의 시작(unix 초) |
+| `points` | 600 | 구간 수 (10~2000). 구간 길이 = ceil(기간 / points)초 |
+
+응답의 `points`는 구간마다 `[시작, 평균 비율, 최대 비율, 움직임 비율, 평균 프레임 수,
+평균 RSSI, 샘플 수]`이고, `events`는 최근 것부터 최대 500개, `summary`는 이벤트 수,
+움직인 시간, 샘플 수, 기록률이다. 저장이 꺼져 있으면 404를 돌려준다.
+
+```bash
+curl -s 'http://127.0.0.1:8550/api/history?range=86400&points=24'   # 지난 24시간, 1시간 단위
+sqlite3 data/csi.db 'select datetime(start, "unixepoch", "localtime"), end - start, peak from events order by start desc limit 10'
+```
+
 ## 테스트
 
 Pi 없이 확인할 수 있도록 합성 캡처를 만드는 `synth_pcap.py`가 있다. 정적인
@@ -139,7 +178,8 @@ UDP/5500 패킷을 만든다.
 ```bash
 ./synth_pcap.py demo.pcap --seconds 180 --motion 40:55,100:120
 ./csi_motion.py --pcap demo.pcap
-python3 -m unittest discover -s .      # 파서, 감지기, 정적 파일 서빙 테스트
+./csi_motion.py --pcap demo.pcap --speed 0 --db /tmp/demo.db   # 기록 화면까지 확인
+python3 -m unittest discover -s .      # 파서, 감지기, 기록 저장, 정적 파일 서빙 테스트
 ```
 
 ## 옵션
@@ -163,3 +203,6 @@ python3 -m unittest discover -s .      # 파서, 감지기, 정적 파일 서빙
 | `--base-window` | 120 | 기준선 윈도, 초 |
 | `--ui-rate` | 20 | 대시보드로 보내는 초당 프레임 수 |
 | `--record FILE` | | CSI 패킷을 pcap 파일에도 기록 |
+| `--db FILE` | `--iface`일 때 `../data/csi.db` | 기록 저장용 SQLite 파일 |
+| `--no-db` | off | 기록 저장을 끈다 |
+| `--keep-days` | 30 | 기록 보관 기간, 일 |
